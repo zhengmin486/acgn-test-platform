@@ -104,10 +104,10 @@ def test_get_content_detail():
     # 历史契约字段逐键相等（新增字段是超集，不改变旧字段取值）。
     for key, value in FAKE_CONTENTS[0].items():
         assert body[key] == value
-    # 附加展示字段：种子数据带本地封面 -> 压缩全图端点，带年份；无标签/溯源 id。
-    assert body["cover_url"] == "/media/full/cover_xinghai.jpg"
+    # 种子数据没有本地封面、年份或标签：对应展示字段保持空值。
+    assert body["cover_url"] == ""
     assert body["tags"] == []
-    assert body["year"] == 2024
+    assert body["year"] is None
     assert body["bangumi_id"] is None
 
 
