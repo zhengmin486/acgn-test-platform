@@ -155,6 +155,14 @@ class Settings(BaseSettings):
     # 单次生成的输出上限；报告较长，给足 token 避免被截断（0 表示不传，用服务端默认）。
     persona_llm_max_tokens: int = 2000
 
+    # ---------- 数据库结构迁移（Alembic） ----------
+    # 服务启动（导入 app.main）时是否自动把数据库结构迁移到最新版本：
+    # - True（默认）：本地开发与单机部署省心，启动时带跨进程锁执行迁移；
+    # - False：启动只校验版本，库结构落后或尚未接入 Alembic 时直接拒绝启动，
+    #   需先手动执行 python scripts/migrate.py upgrade（适合严格的生产发布流程）。
+    # 注意：无论开关如何，假数据与初始账号播种只在表为空时执行，不受迁移失败以外的跳过影响。
+    db_auto_migrate: bool = True
+
     # ---------- 开发种子数据 ----------
     # contents 为空时是否写入开发假数据（app/fake_data.py）。
     # 开发/测试保持 True；上线置 False 用干净库，再经后台「数据同步」灌真实数据。

@@ -90,12 +90,15 @@ python scripts/import_articles.py --help      # 官方资讯
 app/
   main.py            # FastAPI 应用和路由装配
   models.py          # SQLAlchemy 模型
-  crud.py            # 数据访问，外加建表时的幂等补列
+  crud.py            # 数据访问；保留历史幂等补列兜底链（冻结不再新增）
+  db_migrate.py      # Alembic 迁移执行器（跨进程锁、基线接入）与启动引导
   auth.py            # 会话、口令、角色
   api.py             # JSON API（/api/**）
   *_pages.py         # 服务端渲染的页面
   templates/         # Jinja2 模板
-scripts/             # 抓取、同步、封面、账号维护
+alembic/             # Alembic 迁移脚本（env.py 与 versions/）
+alembic.ini          # Alembic 配置（连接串由 settings.database_url 提供）
+scripts/             # 抓取、同步、封面、账号维护、migrate.py 迁移命令
 tests/               # pytest，每个用例跑在独立临时库上
 conftest.py
 ```
@@ -109,11 +112,36 @@ pytest -q                     # 全量 1690 项，约 8 分钟，慎跑
 ruff check .
 ```
 
-先说最容易踩的两个坑。一是这项目**没有 Alembic**，加列得写成 `crud.init_db()` 里的幂等 `ALTER`（照着 `ensure_user_email_columns` 写），只改模型是没用的。二是 `conftest.py` 默认把测试里的联网关掉了，依赖外部站点的用例要自己 monkeypatch。环境变量都收在 `app/config.py`，常用的几个是 `DATABASE_URL`、`AUTH_SECRET_KEY`、`SEED_DEMO_DATA`、`REGISTRATION_MODE`、`COVER_STORAGE_DIR`。
+先说最容易踩的两个坑。一是改表结构**只改模型是不够的**，要走下面的 Alembic 迁移流程（历史库靠 `crud.py` 里的幂等补列兜底，新变更不要再往里加 `ensure_*`）。二是 `conftest.py` 默认把测试里的联网关掉了，依赖外部站点的用例要自己 monkeypatch。环境变量都收在 `app/config.py`，常用的几个是 `DATABASE_URL`、`AUTH_SECRET_KEY`、`SEED_DEMO_DATA`、`DB_AUTO_MIGRATE`、`REGISTRATION_MODE`、`COVER_STORAGE_DIR`。
+
+## 数据库结构迁移（Alembic）
+
+自 `0002` 起，新增表、加列、改列、加索引、数据迁移一律写成 `alembic/versions/` 下的迁移脚本，不再往 `crud.init_db()` 里加 `ensure_*` 函数。
+
+- **本地开发 / 单机启动（默认）**：`DB_AUTO_MIGRATE=true`。导入 `app.main`（uvicorn 启动或 TestClient）时会先拿跨进程锁（MySQL 用 `GET_LOCK`，SQLite 用 `.db.migrate.lock` 文件锁），自动把库迁移到最新版本，再做「表为空才写入」的初始播种。
+- **历史老库首次接入**：不用手工干预。迁移器发现库里有业务表但没有 `alembic_version` 记录时，会先跑一遍旧的 `ensure_legacy_schema_guards` 兜底链补齐历史列，再 stamp 基线 `0001` 并 `upgrade head`。已经提前补过投稿新列的库（如 `local_dev.db`）也不会重复加列。
+- **全新空库**：迁移器检测到库里没有业务表时，先按当前模型 `create_all` 建全表并直接 stamp 到最新版本。因此请不要在全新空库上裸跑 `alembic upgrade head`（`0001` 是历史基线空标记，不负责建全表），统一走 `python scripts/migrate.py upgrade`。
+
+常用命令：
+
+```powershell
+python scripts/migrate.py upgrade     # 显式迁移到最新版本（可加 --database-url 指定库）
+python scripts/migrate.py current     # 看当前库版本和最新脚本版本
+python scripts/migrate.py check       # 流水线检查：不在最新版本返回退出码 1
+
+# 新增表结构变更的步骤：
+# 1) 改 app/models.py
+# 2) 生成迁移骨架并手写 DDL（SQLAlchemy 类型写 sa.Column(...)，不要只写裸 SQL 字符串）：
+python -m alembic -c alembic.ini revision -m "add_xxx_column"
+# 3) 本地执行迁移并用 tests/test_db_migrations.py 的模式验证 upgrade/downgrade
+python scripts/migrate.py upgrade
+```
+
+生产发布如果希望「先迁移、后启动，应用进程不自动改表」，在 `.env` 里设 `DB_AUTO_MIGRATE=false`：这样启动时只做版本门禁检查，库不在最新版本会拒绝启动并提示先跑 `python scripts/migrate.py upgrade`。生产库手动迁移前请先 `mysqldump` 备份。测试代码里自建临时库继续用 `Base.metadata.create_all(engine)` 或 `crud.init_db(engine)`，不需要跑迁移链。
 
 ## 已知限制
 
-内容站和测试后台共用一个进程一个库，测试后台的写入会落在同一份数据上。用例执行器只认本站本地路径，拿它测外部服务是不行的。数据库也没有迁移工具，升级靠 `init_db` 里的幂等 DDL——上面提过一嘴，这里再啰嗦一遍。
+内容站和测试后台共用一个进程一个库，测试后台的写入会落在同一份数据上。用例执行器只认本站本地路径，拿它测外部服务是不行的。迁移与播种目前仍在 `app.main` 导入期执行（为了兼容直接用 `TestClient(app)` 而不触发 lifespan 的既有测试），多 worker 部署靠迁移锁串行化首次升级；若部署架构改为容器多副本滚动发布，建议配合 `DB_AUTO_MIGRATE=false` 把迁移放到发布前单独执行。
 
 关于测试平台的统计口径，几点要说在前面：老批次（没有判定快照的）一律标 legacy、按旧公式回退，不回填也不改写历史记录；「疑似不稳定」只是同批两次复跑的启发式观察，不是严格 flaky 判定，复跑结果不覆盖首次、不进通过率；「最慢用例」是进程内 `TestClient` 的耗时观察，受机器负载和首次导入影响，不是性能基准，不做达标判定也不跨批比趋势。归因是读错误文本前缀自动归一，判不了的落 To Investigate，不猜根因。
 

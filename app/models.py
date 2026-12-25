@@ -60,6 +60,10 @@ class Content(Base):
     media: Mapped[str | None] = mapped_column(String(20), nullable=True)
     source_material: Mapped[str | None] = mapped_column(String(20), nullable=True)
     episodes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # 经用户申请审核通过而人工修正过的字段名列表（如 ["media", "episodes"]）。
+    # bangumi_meta.sync_content_meta 到期重跑时跳过这些列，避免源站旧值把人工
+    # 修正盖回去；迁移见 alembic/versions/0002（老库接入时历史兜底链也会补齐）。
+    manual_fields: Mapped[list | None] = mapped_column(JSON, nullable=True)
     # 制作 / 声优 / 客观信息最近一次从 Bangumi 补全的时间（为空表示还没补）。
     meta_fetched_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # 最近一次补全**失败**的时间（见 app/bangumi_meta.mark_meta_failed）。
@@ -795,15 +799,22 @@ class ContentSubmission(Base):
     """作品申请：登录用户对内容的「新增 / 修改」提案，需管理员审核。
 
     - kind：create（新增作品）/ update（修改已有作品，content_id 指向目标）；
-    - 提交时把提案字段（标题 / 类型 / 简介）整体快照存入本表，
-      审核通过后才写到 contents，审核前不改动任何业务数据；
+    - 提交时把提案字段（标题 / 类型 / 简介）整体快照存入本表，同时记录基线快照
+      base_snapshot；审核通过时只应用用户相对基线实际改过的字段（增量补丁），
+      审核期间别人改过的其他字段不会被旧快照覆盖回去；
     - rating 不接收用户提交：只存「提交时目标作品的当前评分」快照，供审核页
       展示原值；新增申请存 0.0。评分由外部数据源（Bangumi 等）链路维护；
     - year / media / episodes / source_material 是客观信息，与 contents 同名列一一
       对应（经 crud.ensure_content_submission_extra_columns 幂等补列），
       让申请能覆盖详情页展示的全部结构化信息，而不是只有标题与简介；
-    - status：pending（待审核）/ approved（已通过）/ rejected（已驳回）；
-    - reviewer_id / reviewed_at / review_note 记录审核人、时间与驳回说明；
+    - clear_fields：修改申请里用户明确勾选「清空为未指定」的客观字段名列表，
+      与「留空 = 不改动」（值为 None 且不在 clear_fields）区分开；
+    - reason / source_url / tags / cover_image_url：修改理由、参考来源链接、
+      规范化后的标签建议与提案封面（待审时暂存的站内 /covers/ 地址）；
+    - status：pending（待审核）/ approved（已通过）/ rejected（已驳回）/ withdrawn（已撤回）；
+    - user_read_at：提交人查看审核结果的时间；审核通过 / 驳回时重置为 NULL，
+      供个人空间提示「有未读审核结果」；
+    - reviewer_id / reviewed_at / review_note 记录审核人、时间与审核说明；
     - applied_content_id 记录通过后实际写入 / 更新的作品主键，便于追溯；
     - 同一申请只处理一次（仅 pending 可审核），避免重复写入。
     """
@@ -833,6 +844,13 @@ class ContentSubmission(Base):
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     review_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     applied_content_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    base_snapshot: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    clear_fields: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    source_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    tags: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    cover_image_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    user_read_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
 class BangumiCollection(Base):

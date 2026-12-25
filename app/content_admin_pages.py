@@ -42,7 +42,12 @@ from app.admin_common import (
 )
 from app.business_pages import CONTENT_TYPE_LABELS, WEEKDAY_NAMES
 from app.database import SessionLocal
-from app.page_common import DbSession, render_missing, templates
+from app.page_common import (
+    DbSession,
+    maybe_enforce_storage_caps,
+    render_missing,
+    templates,
+)
 from scripts.import_bangumi import random_import, run_import
 from scripts.sync_yuc_schedule import (
     SeasonNotFoundError,
@@ -936,16 +941,22 @@ def submissions_page(
     request: Request,
     db: DbSession,
     status: str = Query(default="pending"),
+    kind: str = Query(default="", max_length=20),
     page: int = Query(default=1, ge=1),
     decided: str = Query(default=""),
     reason: str = Query(default=""),
     done: int | None = Query(default=None),
     failed: int | None = Query(default=None),
 ):
-    """作品审核：按状态筛选的申请列表，支持直接通过 / 驳回。"""
+    """作品审核：按状态与申请类型筛选列表，支持直接通过 / 驳回与批量处理。"""
     status_filter = status if status in crud.SUBMISSION_STATUSES else None
+    kind_filter = kind if kind in crud.SUBMISSION_KINDS else ""
     total, submissions = crud.list_content_submissions(
-        db, status=status_filter, page=page, page_size=SUBMISSION_PAGE_SIZE
+        db,
+        status=status_filter,
+        kind=kind_filter or None,
+        page=page,
+        page_size=SUBMISSION_PAGE_SIZE,
     )
     target_ids = [
         submission.content_id
@@ -966,17 +977,28 @@ def submissions_page(
         for submission in submissions
         if submission.kind == crud.SUBMISSION_KIND_UPDATE
     }
+    # 冲突项数量：列表上的快速通过会拦下冲突单，提示进详情逐项确认。
+    conflict_counts = {
+        submission.id: sum(
+            1 for item in diffs.get(submission.id, []) if item["conflict"]
+        )
+        for submission in submissions
+        if submission.kind == crud.SUBMISSION_KIND_UPDATE
+    }
     counts = {
         "pending": crud.count_content_submissions(
-            db, status=crud.SUBMISSION_STATUS_PENDING
+            db, status=crud.SUBMISSION_STATUS_PENDING, kind=kind_filter or None
         ),
         "approved": crud.count_content_submissions(
-            db, status=crud.SUBMISSION_STATUS_APPROVED
+            db, status=crud.SUBMISSION_STATUS_APPROVED, kind=kind_filter or None
         ),
         "rejected": crud.count_content_submissions(
-            db, status=crud.SUBMISSION_STATUS_REJECTED
+            db, status=crud.SUBMISSION_STATUS_REJECTED, kind=kind_filter or None
         ),
-        "all": crud.count_content_submissions(db),
+        "withdrawn": crud.count_content_submissions(
+            db, status=crud.SUBMISSION_STATUS_WITHDRAWN, kind=kind_filter or None
+        ),
+        "all": crud.count_content_submissions(db, kind=kind_filter or None),
     }
     return templates.TemplateResponse(
         request=request,
@@ -987,9 +1009,11 @@ def submissions_page(
             "page": page,
             "total_pages": _pages(total, SUBMISSION_PAGE_SIZE),
             "status_filter": status_filter or "",
+            "kind_filter": kind_filter,
             "counts": counts,
             "contents": target_contents,
             "diffs": diffs,
+            "conflict_counts": conflict_counts,
             "usernames": crud.get_usernames_by_ids(
                 db, [submission.user_id for submission in submissions]
             ),
@@ -1004,25 +1028,117 @@ def submissions_page(
     )
 
 
+def _review_list_url(
+    status_value: str,
+    *,
+    page=None,
+    kind: str = "",
+    decided=None,
+    reason=None,
+    done=None,
+    failed=None,
+) -> str:
+    # status 为空串代表「全部」；_url 会忽略空串导致退回默认 pending，这里用 all 占位，
+    # submissions_page 解析时同样得到 status_filter=None（全部）。
+    status_param = status_value if status_value else "all"
+    return _url(
+        "/manage/submissions",
+        status=status_param,
+        kind=kind or None,
+        page=_page_param(page) if page is not None else None,
+        decided=decided,
+        reason=reason,
+        done=done,
+        failed=failed,
+    )
+
+
+def _after_single_review(
+    submission_id: int, *, approve: bool, error: str | None, form, db: DbSession
+) -> RedirectResponse:
+    """单条审核后的落点：详情页处理完自动跳下一条待审；列表页留在原筛选与页码。"""
+    origin = str(form.get("origin", ""))
+    if origin == "detail":
+        if error:
+            return RedirectResponse(
+                _url(f"/submissions/{submission_id}", decided="error", reason=error),
+                status_code=303,
+            )
+        next_id = crud.next_pending_submission_id(db)
+        if next_id is not None:
+            return RedirectResponse(
+                _url(f"/submissions/{next_id}", decided="next"), status_code=303
+            )
+        return RedirectResponse(
+            _url("/manage/submissions", status="pending", done=1), status_code=303
+        )
+    if "return_status" in form:
+        return RedirectResponse(
+            _review_list_url(
+                str(form.get("return_status", "")),
+                page=form.get("return_page", 1),
+                kind=str(form.get("kind", "")),
+                decided="error" if error else "ok",
+                reason=error,
+            ),
+            status_code=303,
+        )
+    # 未带 return_status 的直接调用：保持原有跳已审列表的行为。
+    legacy_status = "approved" if approve else "rejected"
+    return RedirectResponse(
+        _url(
+            "/manage/submissions",
+            status=legacy_status,
+            decided="ok" if error is None else "error",
+            reason=error,
+        ),
+        status_code=303,
+    )
+
+
+def _after_bulk_review(approve: bool, done: int, failed: int, first_error: str | None, form) -> RedirectResponse:
+    if "return_status" in form:
+        return RedirectResponse(
+            _review_list_url(
+                str(form.get("return_status", "")),
+                page=form.get("return_page", 1),
+                kind=str(form.get("kind", "")),
+                done=done,
+                failed=failed if failed else None,
+                reason=first_error if failed else None,
+            ),
+            status_code=303,
+        )
+    legacy_status = "approved" if approve else "rejected"
+    return RedirectResponse(
+        _url("/manage/submissions", status=legacy_status, done=done, failed=failed if failed else None),
+        status_code=303,
+    )
+
+
+def _field_choices_from_form(form) -> dict[str, str]:
+    choices: dict[str, str] = {}
+    for key, value in form.multi_items():
+        key_text = str(key)
+        if key_text.startswith("resolution__"):
+            value_text = str(value)
+            if value_text in (crud.SUBMISSION_CHOICE_CURRENT, crud.SUBMISSION_CHOICE_PROPOSAL):
+                choices[key_text.split("__", 1)[1]] = value_text
+    return choices
+
+
 @router.post("/manage/submissions/approve")
 async def approve_submissions_bulk(request: Request, db: DbSession):
-    """批量通过作品申请（勾选框提交的 ids 列表）。
-
-    逐条处理、逐条提交：单条失败（已被处理过 / 已被删除）不影响其它条，
-    成功与失败分别计数回显，不让一条卡住把整批吞掉。
-    """
+    """批量通过作品申请；单条失败（冲突 / 同名 / 已处理）不影响其它条。"""
     form = await request.form()
     reviewer = getattr(request.state, "current_user", None)
-    done, failed = _decide_many(
+    done, failed, first_error = _decide_many(
         db,
         _collect_ids(form.getlist("ids")),
         approve=True,
         reviewer_id=reviewer.id if reviewer else 0,
     )
-    return RedirectResponse(
-        _url("/manage/submissions", status="approved", done=done, failed=failed),
-        status_code=303,
-    )
+    return _after_bulk_review(True, done, failed, first_error, form)
 
 
 @router.post("/manage/submissions/reject")
@@ -1031,17 +1147,14 @@ async def reject_submissions_bulk(request: Request, db: DbSession):
     form = await request.form()
     note = str(form.get("note", "")).strip()
     reviewer = getattr(request.state, "current_user", None)
-    done, failed = _decide_many(
+    done, failed, first_error = _decide_many(
         db,
         _collect_ids(form.getlist("ids")),
         approve=False,
         reviewer_id=reviewer.id if reviewer else 0,
         note=note,
     )
-    return RedirectResponse(
-        _url("/manage/submissions", status="rejected", done=done, failed=failed),
-        status_code=303,
-    )
+    return _after_bulk_review(False, done, failed, first_error, form)
 
 
 def _decide_many(
@@ -1051,10 +1164,11 @@ def _decide_many(
     approve: bool,
     reviewer_id: int,
     note: str = "",
-) -> tuple[int, int]:
-    """批量审核；返回 (成功数, 失败数)。"""
+) -> tuple[int, int, str | None]:
+    """批量审核；返回 (成功数, 失败数, 首个失败原因)。"""
     done = 0
     failed = 0
+    first_error: str | None = None
     for submission_id in ids:
         _submission, error = crud.decide_content_submission(
             db,
@@ -1067,33 +1181,37 @@ def _decide_many(
             done += 1
         else:
             failed += 1
-    return done, failed
+            if first_error is None:
+                first_error = error
+    return done, failed, first_error
 
 
 @router.post("/manage/submissions/{submission_id}/approve")
-def approve_submission(request: Request, db: DbSession, submission_id: int):
-    """通过作品申请：写入 / 更新 contents；重复处理返回错误提示。"""
+async def approve_submission(request: Request, db: DbSession, submission_id: int):
+    """通过作品申请：写入 / 更新 contents；冲突未确认或撞名时拒绝通过并回显原因。"""
+    form = await request.form()
     reviewer = getattr(request.state, "current_user", None)
+    origin = str(form.get("origin", ""))
+    tag_mode = str(form.get("tag_mode", "merge"))
     _, error = crud.decide_content_submission(
         db,
         submission_id,
         approve=True,
         reviewer_id=reviewer.id if reviewer else 0,
+        note=str(form.get("note", "")).strip(),
+        field_choices=_field_choices_from_form(form),
+        allow_conflicts=(origin == "detail"),
+        apply_cover=(form.get("apply_cover") is not None) if origin == "detail" else True,
+        tag_mode=tag_mode,
     )
-    return RedirectResponse(
-        _url(
-            "/manage/submissions",
-            status="approved",
-            decided="ok" if error is None else "error",
-            reason=error,
-        ),
-        status_code=303,
+    return _after_single_review(
+        submission_id, approve=True, error=error, form=form, db=db
     )
 
 
 @router.post("/manage/submissions/{submission_id}/reject")
 async def reject_submission(request: Request, db: DbSession, submission_id: int):
-    """驳回作品申请：可附驳回说明，内容库不变。"""
+    """驳回作品申请：可附驳回说明，内容库不变，暂存封面一并清理。"""
     form = await request.form()
     note = str(form.get("note", "")).strip()
     reviewer = getattr(request.state, "current_user", None)
@@ -1104,14 +1222,35 @@ async def reject_submission(request: Request, db: DbSession, submission_id: int)
         reviewer_id=reviewer.id if reviewer else 0,
         note=note,
     )
+    return _after_single_review(
+        submission_id, approve=False, error=error, form=form, db=db
+    )
+
+
+@router.post("/manage/submissions/{submission_id}/bind-bangumi")
+async def bind_submission_bangumi(
+    request: Request, db: DbSession, submission_id: int
+):
+    """给审核落地或修改目标的作品绑定 Bangumi 条目并拉取外部资料（仅 staff）。"""
+    form = await request.form()
+    bangumi_input = str(form.get("bangumi_id", "")).strip()
+    row = crud.get_content_submission(db, submission_id)
+    if row is None:
+        return RedirectResponse(
+            _url("/manage/submissions", decided="error", reason="申请不存在"),
+            status_code=303,
+        )
+    target_id = row.applied_content_id or row.content_id
+    if target_id is None:
+        target_url = _url(f"/submissions/{row.id}", bind_err="缺少可绑定的目标作品")
+        return RedirectResponse(target_url, status_code=303)
+
+    _, error = crud.bind_content_bangumi(db, target_id, bangumi_input)
+    if error is None:
+        maybe_enforce_storage_caps()
+    params = {"bound": "ok"} if error is None else {"bind_err": error}
     return RedirectResponse(
-        _url(
-            "/manage/submissions",
-            status="rejected",
-            decided="ok" if error is None else "error",
-            reason=error,
-        ),
-        status_code=303,
+        _url(f"/submissions/{row.id}", **params), status_code=303
     )
 
 

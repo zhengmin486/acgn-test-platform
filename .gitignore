@@ -16,8 +16,9 @@ pytest-of-*/
 # 本地环境配置（禁止提交密码）
 .env
 
-# 本地开发/验证用数据库文件（SQLite 临时方案）
+# 本地开发/验证用数据库文件（SQLite 临时方案）与迁移文件锁
 *.db
+*.db.migrate.lock
 
 # 测试报告输出
 reports/

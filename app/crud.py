@@ -10,6 +10,7 @@ import re
 import secrets
 import time
 import unicodedata
+import urllib.parse
 from collections.abc import Iterable
 from datetime import date, datetime, timedelta
 
@@ -3327,8 +3328,8 @@ def seed_if_empty(db: Session) -> int:
     return len(FAKE_CONTENTS)
 
 
-# 启动时按需补齐的 users 列：``(列名, DDL 片段)``，SQLite 与 MySQL 通用。
-# 包含邮箱验证与找回密码两组字段——项目没有 Alembic，历史库只能这样平滑加列。
+# 历史遗留的 users 补列定义：``(列名, DDL 片段)``，SQLite 与 MySQL 通用。
+# 属于 Alembic 接入前的旧模式，保留给历史库首次接入兜底与旧测试；新列请写 Alembic 迁移。
 _USER_EMAIL_COLUMNS: tuple[tuple[str, str], ...] = (
     ("email", "VARCHAR(200)"),
     ("email_verified", "BOOLEAN NOT NULL DEFAULT 0"),
@@ -3942,7 +3943,33 @@ _CONTENT_SUBMISSION_EXTRA_COLUMNS: tuple[tuple[str, str], ...] = (
     ("media", "VARCHAR(20)"),
     ("episodes", "INTEGER"),
     ("source_material", "VARCHAR(20)"),
+    # 社区共建扩展：基线快照、显式清空字段、修改理由/来源、标签建议、封面提案、已读时间。
+    # status 列本身是 VARCHAR(20)，新增 withdrawn（已撤回）不需要改表结构。
+    ("base_snapshot", "JSON"),
+    ("clear_fields", "JSON"),
+    ("reason", "VARCHAR(500)"),
+    ("source_url", "VARCHAR(500)"),
+    ("tags", "JSON"),
+    ("cover_image_url", "VARCHAR(500)"),
+    ("user_read_at", "DATETIME"),
 )
+
+
+def ensure_content_manual_fields_column(engine: Engine) -> list[str]:
+    """为已存在的 contents 表补齐 manual_fields（人工修正保护字段）列，幂等。
+
+    单独放在这里而不是并进 ensure_content_meta_columns：后者的返回列集合被
+    既有迁移测试固定断言，新增独立函数语义也更清楚。
+    """
+    inspector = inspect(engine)
+    if "contents" not in inspector.get_table_names():
+        return []
+    existing = {column["name"] for column in inspector.get_columns("contents")}
+    if "manual_fields" in existing:
+        return []
+    with engine.begin() as connection:
+        connection.execute(text("ALTER TABLE contents ADD COLUMN manual_fields JSON"))
+    return ["manual_fields"]
 
 
 def ensure_content_submission_extra_columns(engine: Engine) -> list[str]:
@@ -4156,44 +4183,59 @@ def ensure_invite_role_column(engine: Engine) -> list[str]:
     return ["role"]
 
 
-def init_db(engine: Engine) -> int:
-    """建表（如无）并播种，返回播种行数。
+# 历史幂等补列 / 补索引兜底链：汇总于 Alembic 接入之前（含 0002 投稿工作流迁移）。
+# 自 0002 起新增结构变更一律写 alembic/versions 迁移脚本，不再往这个列表里加函数。
+# 列表保留的用途只有两个：
+# 1. init_db 供测试与独立脚本在临时库上一次性建全表结构；
+# 2. 从未接入过 Alembic 的历史库首次升级时，先补齐历史列再 stamp 基线，避免老库缺历史列。
+# 用函数名字符串登记：ensure_content_favorite_content_index 定义在本文件靠后的索引区，
+# 模块顶层按名引用会触发 NameError；调用时再通过 globals() 解析就不受定义先后限制。
+_LEGACY_SCHEMA_GUARDS: tuple[str, ...] = (
+    "ensure_user_email_columns",
+    "ensure_user_profile_columns",
+    "ensure_user_llm_columns",
+    "ensure_content_image_column",
+    "ensure_content_year_column",
+    "ensure_content_remote_image_column",
+    "ensure_content_series_column",
+    "ensure_content_book_kind_column",
+    "ensure_content_title_alias_columns",
+    "ensure_content_summary_original_column",
+    "ensure_content_rating_count_column",
+    "ensure_favorite_status_columns",
+    "ensure_content_favorite_content_index",
+    "ensure_content_meta_columns",
+    "ensure_content_manual_fields_column",
+    "ensure_content_meta_failed_column",
+    "ensure_content_cast_relation_column",
+    "ensure_persona_report_columns",
+    "ensure_test_case_source_column",
+    "ensure_test_platform_phase2_columns",
+    "ensure_article_image_column",
+    "ensure_article_ip_name_column",
+    "ensure_article_classification_columns",
+    "ensure_article_major_column",
+    "ensure_content_submission_extra_columns",
+    "ensure_schedule_work_info_columns",
+    "ensure_schedule_time_columns",
+    "ensure_schedule_link_columns",
+    "ensure_invite_role_column",
+)
 
-    - create_all 只新增缺失的表，不改动、不清空已有表与数据；
-    - 内容播种仅在 contents 为空时执行；
-    - 账号播种仅在 users 为空时执行，因此不影响本地已有数据。
-    生产化时换 Alembic 版本管理。
+
+def ensure_legacy_schema_guards(engine: Engine) -> list[str]:
+    """按原 init_db 顺序执行历史 ensure_* 兜底链（全部幂等），返回本次补齐的列/索引名。"""
+    added: list[str] = []
+    for name in _LEGACY_SCHEMA_GUARDS:
+        added.extend(globals()[name](engine))
+    return added
+
+
+def seed_initial_data(engine: Engine) -> int:
+    """播种初始数据（演示内容、默认账号、首页海报配置行），返回播种的内容行数。
+
+    三个播种步骤各自按「目标表为空」判断幂等，不会覆盖已有业务数据。
     """
-    Base.metadata.create_all(bind=engine)
-    # 历史库补列：create_all 只建新表、不给已有表加列，老库需按需 ALTER TABLE。
-    ensure_user_email_columns(engine)
-    ensure_user_profile_columns(engine)
-    ensure_user_llm_columns(engine)
-    ensure_content_image_column(engine)
-    ensure_content_year_column(engine)
-    ensure_content_remote_image_column(engine)
-    ensure_content_series_column(engine)
-    ensure_content_book_kind_column(engine)
-    ensure_content_title_alias_columns(engine)
-    ensure_content_summary_original_column(engine)
-    ensure_content_rating_count_column(engine)
-    ensure_favorite_status_columns(engine)
-    ensure_content_favorite_content_index(engine)
-    ensure_content_meta_columns(engine)
-    ensure_content_meta_failed_column(engine)
-    ensure_content_cast_relation_column(engine)
-    ensure_persona_report_columns(engine)
-    ensure_test_case_source_column(engine)
-    ensure_test_platform_phase2_columns(engine)
-    ensure_article_image_column(engine)
-    ensure_article_ip_name_column(engine)
-    ensure_article_classification_columns(engine)
-    ensure_article_major_column(engine)
-    ensure_content_submission_extra_columns(engine)
-    ensure_schedule_work_info_columns(engine)
-    ensure_schedule_time_columns(engine)
-    ensure_schedule_link_columns(engine)
-    ensure_invite_role_column(engine)
     db = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
     try:
         seeded = seed_if_empty(db)
@@ -4206,6 +4248,19 @@ def init_db(engine: Engine) -> int:
         return seeded
     finally:
         db.close()
+
+
+def init_db(engine: Engine) -> int:
+    """测试与独立脚本显式建库入口：create_all + 历史兜底链 + 初始播种，返回内容播种行数。
+
+    - create_all 只新增缺失的表，不改动、不清空已有表与数据；
+    - 这里不写入 alembic_version：之后若走 Alembic 启动/迁移，会按「历史库首次接入」
+      自动补跑 ensure_legacy_schema_guards 后 stamp 基线并升级，结果一致；
+    - 线上/开发服务启动请走 app.db_migrate.bootstrap_startup（带迁移锁与 Alembic 版本记录）。
+    """
+    Base.metadata.create_all(bind=engine)
+    ensure_legacy_schema_guards(engine)
+    return seed_initial_data(engine)
 
 
 # ---------- 账号与认证 ----------
@@ -4384,15 +4439,18 @@ SUBMISSION_KIND_LABELS = {
 SUBMISSION_STATUS_PENDING = "pending"
 SUBMISSION_STATUS_APPROVED = "approved"
 SUBMISSION_STATUS_REJECTED = "rejected"
+SUBMISSION_STATUS_WITHDRAWN = "withdrawn"
 SUBMISSION_STATUSES = (
     SUBMISSION_STATUS_PENDING,
     SUBMISSION_STATUS_APPROVED,
     SUBMISSION_STATUS_REJECTED,
+    SUBMISSION_STATUS_WITHDRAWN,
 )
 SUBMISSION_STATUS_LABELS = {
     SUBMISSION_STATUS_PENDING: "待审核",
     SUBMISSION_STATUS_APPROVED: "已通过",
     SUBMISSION_STATUS_REJECTED: "已驳回",
+    SUBMISSION_STATUS_WITHDRAWN: "已撤回",
 }
 
 SUBMISSION_MAX_TITLE = 200
@@ -4410,6 +4468,25 @@ SUBMISSION_SOURCE_MATERIAL_CHOICES = (
 SUBMISSION_YEAR_MIN = 1900
 SUBMISSION_YEAR_MAX = 2100
 SUBMISSION_EPISODES_MAX = 10000
+SUBMISSION_MAX_REASON = 500
+SUBMISSION_MAX_SOURCE_URL = 500
+SUBMISSION_MAX_NOTE = 500
+SUBMISSION_MAX_TAG_INPUT = 200
+# 标签建议上限与作品标签上限保持一致：审核合并标签时本来也只保留 MAX_CONTENT_TAGS 个。
+SUBMISSION_TAG_MAX_COUNT = MAX_CONTENT_TAGS
+# 投稿防刷：单账号每小时最多提交 10 条、待审核积压最多 20 条。按数据库计数，
+# 重启不失效，也不误伤「连交几条不同申请」的正常用户。
+SUBMISSION_RATE_LIMIT = 10
+SUBMISSION_RATE_WINDOW_SECONDS = 3600
+SUBMISSION_MAX_PENDING_PER_USER = 20
+
+# 审核页冲突处理里「保留线上当前值」的选项值；其余（含缺省）表示采用提案值。
+SUBMISSION_CHOICE_CURRENT = "current"
+SUBMISSION_CHOICE_PROPOSAL = "proposal"
+
+# 作品申请里 Bangumi 补全链路也会写入的客观字段：审核落地后记入 content.manual_fields，
+# 防止 Bangumi TTL 到期重跑把人工修正值冲掉。
+SUBMISSION_META_MANUAL_FIELDS = ("year", "media", "episodes", "source_material")
 
 
 def set_user_bio(db: Session, user: User, bio: str | None) -> User:
@@ -5664,6 +5741,166 @@ def find_content_by_title(db: Session, title: str) -> Content | None:
     return db.scalar(select(Content).where(func.lower(Content.title) == keyword.lower()))
 
 
+def _normalize_submission_clear_fields(
+    clear_fields, fields: dict, kind: str
+) -> list[str]:
+    """校验「显式清空」字段列表：只能清空四个客观字段，且不能同时填新值。"""
+    if not clear_fields:
+        return []
+    names: list[str] = []
+    for name in clear_fields:
+        name = str(name)
+        if name not in SUBMISSION_OPTIONAL_FIELDS:
+            raise ValueError("不支持的清空字段")
+        if name not in names:
+            names.append(name)
+    if kind != SUBMISSION_KIND_UPDATE:
+        return []
+    label_map = {sub: label for sub, _, label in SUBMISSION_DIFF_FIELDS}
+    for name in names:
+        if fields.get(name) is not None:
+            raise ValueError(
+                f"「{label_map[name]}」同时填写了新值并勾选了清空，请二选一"
+            )
+    return sorted(names)
+
+
+def _normalize_submission_reason(reason) -> str | None:
+    text = str(reason or "").strip()
+    if len(text) > SUBMISSION_MAX_REASON:
+        raise ValueError(f"修改理由不能超过 {SUBMISSION_MAX_REASON} 字")
+    return text or None
+
+
+def _normalize_submission_source_url(source_url) -> str | None:
+    text = str(source_url or "").strip()
+    if not text:
+        return None
+    if len(text) > SUBMISSION_MAX_SOURCE_URL or any(ch.isspace() for ch in text):
+        raise ValueError("参考来源链接格式不正确或过长（不超过 500 字）")
+    parts = urllib.parse.urlsplit(text)
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        raise ValueError("参考来源链接必须是 http:// 或 https:// 开头的有效网址")
+    return text
+
+
+def _normalize_submission_tags(tags) -> list[str]:
+    """把用户输入的标签建议（字符串或列表）规范化并限个数。"""
+    if tags is None:
+        return []
+    if isinstance(tags, str):
+        text = tags.strip()
+        if len(text) > SUBMISSION_MAX_TAG_INPUT:
+            raise ValueError(f"标签建议内容过长（不超过 {SUBMISSION_MAX_TAG_INPUT} 字）")
+        raw_items = re.split(r"[,，、;；\s]+", text) if text else []
+    else:
+        raw_items = [str(item).strip() for item in tags]
+    raw_items = [item for item in raw_items if item]
+    for item in raw_items:
+        if len(item) > TAG_NAME_MAX_LENGTH:
+            raise ValueError(
+                f"标签「{item[:15]}…」过长，单个标签不能超过 {TAG_NAME_MAX_LENGTH} 字"
+            )
+    names = normalize_tag_names(raw_items)
+    if len(names) > SUBMISSION_TAG_MAX_COUNT:
+        raise ValueError(f"标签建议最多 {SUBMISSION_TAG_MAX_COUNT} 个")
+    return names
+
+
+def _submission_signature(
+    kind: str, content_id: int | None, fields: dict, clear_list: list[str], tag_names: list[str]
+) -> tuple:
+    """判重签名：两次申请的内容含义是否完全一致（不看封面文件名）。"""
+    return (
+        kind,
+        content_id,
+        fields["title"],
+        fields["content_type"],
+        fields["summary"],
+        fields["year"],
+        fields["media"],
+        fields["episodes"],
+        fields["source_material"],
+        tuple(clear_list),
+        tuple(tag_names),
+    )
+
+
+def _enforce_submission_limits(
+    db: Session, user_id: int, kind: str, fields: dict,
+    clear_list: list[str], tag_names: list[str], target_id: int | None,
+) -> None:
+    """投稿防刷与防重：每小时频率、待审积压、完全相同的重复单、同名待审新增。"""
+    now = datetime.now()
+    window_start = now - timedelta(seconds=SUBMISSION_RATE_WINDOW_SECONDS)
+    recent = db.scalar(
+        select(func.count())
+        .select_from(ContentSubmission)
+        .where(
+            ContentSubmission.user_id == user_id,
+            ContentSubmission.created_at >= window_start,
+        )
+    ) or 0
+    if recent >= SUBMISSION_RATE_LIMIT:
+        raise ValueError(
+            f"提交太频繁：每小时最多提交 {SUBMISSION_RATE_LIMIT} 条作品申请，请稍后再试"
+        )
+    pending_count = count_content_submissions(
+        db, user_id=user_id, status=SUBMISSION_STATUS_PENDING
+    )
+    if pending_count >= SUBMISSION_MAX_PENDING_PER_USER:
+        raise ValueError(
+            f"你已有 {pending_count} 条待审核申请（上限 {SUBMISSION_MAX_PENDING_PER_USER} 条），"
+            "请等审核处理后再提交，或在「我的作品申请」撤回不再需要的申请"
+        )
+
+    sig = _submission_signature(kind, target_id, fields, clear_list, tag_names)
+    my_pending = list(
+        db.scalars(
+            select(ContentSubmission)
+            .where(
+                ContentSubmission.user_id == user_id,
+                ContentSubmission.status == SUBMISSION_STATUS_PENDING,
+            )
+            .order_by(ContentSubmission.id.desc())
+            .limit(SUBMISSION_MAX_PENDING_PER_USER + 5)
+        )
+    )
+    for old in my_pending:
+        old_fields = {
+            "title": old.title,
+            "content_type": old.content_type,
+            "summary": old.summary,
+            "year": old.year,
+            "media": old.media,
+            "episodes": old.episodes,
+            "source_material": old.source_material,
+        }
+        old_sig = _submission_signature(
+            old.kind, old.content_id, old_fields,
+            sorted(old.clear_fields or []), list(old.tags or []),
+        )
+        if old_sig == sig:
+            raise ValueError(
+                f"你已提交过一条内容完全相同的待审核申请（#{old.id}），"
+                "请直接在「我的作品申请」查看进度，不要重复提交"
+            )
+
+    if kind == SUBMISSION_KIND_CREATE:
+        pending_dup = db.scalar(
+            select(ContentSubmission).where(
+                ContentSubmission.kind == SUBMISSION_KIND_CREATE,
+                ContentSubmission.status == SUBMISSION_STATUS_PENDING,
+                func.lower(ContentSubmission.title) == fields["title"].lower(),
+            )
+        )
+        if pending_dup is not None:
+            raise ValueError(
+                f"已有人提交了同名作品的新增申请（#{pending_dup.id}），正在审核中，"
+                "请勿重复提交"
+            )
+
+
 def submit_content(
     db: Session,
     user_id: int,
@@ -5677,15 +5914,22 @@ def submit_content(
     media=None,
     episodes=None,
     source_material=None,
+    clear_fields=None,
+    reason=None,
+    source_url=None,
+    tags=None,
+    cover_image_url: str | None = None,
+    enforce_limits: bool = True,
 ) -> ContentSubmission:
     """创建一条待审核的申请（新增 / 修改），返回申请对象。
 
-    kind / 字段不合法、目标作品不存在、或新增撞上同名作品时抛 ValueError，
-    由路由层回显。
+    除基础字段与客观信息外，还支持：
+    - clear_fields：修改申请里显式清空（设为未指定）的客观字段名；
+    - reason / source_url / tags / cover_image_url：修改理由、参考来源、标签建议、封面提案；
+    - enforce_limits：投稿频率 / 积压 / 重复单拦截（默认开启，测试或内部直调可关）。
 
-    评分不在申请范围内：row.rating 只存「提交时目标作品的当前评分」快照，
-    供审核页展示原值；新增申请存 0.0（暂无评分）。审核通过时不会用它
-    覆盖 contents.rating——评分由外部数据源链路维护。
+    评分不在申请范围内：row.rating 只存「提交时目标作品的当前评分」快照。
+    base_snapshot 记录提交时目标作品的字段基线，审核通过时据此只应用用户改过的字段。
     """
     if kind not in SUBMISSION_KINDS:
         raise ValueError("申请类型不合法")
@@ -5700,16 +5944,30 @@ def submit_content(
     )
     if error:
         raise ValueError(error)
+    reason_value = _normalize_submission_reason(reason)
+    source_value = _normalize_submission_source_url(source_url)
+    tag_names = _normalize_submission_tags(tags)
+
     target_id = None
     rating_snapshot = 0.0
+    base_snapshot = None
+    clear_list = _normalize_submission_clear_fields(clear_fields, fields, kind)
     if kind == SUBMISSION_KIND_UPDATE:
         if content_id is None:
             raise ValueError("缺少要修改的作品")
         target = get_content(db, content_id)
         if target is None:
             raise ValueError("要修改的作品不存在")
-        target_id = content_id
+        target_id = target.id
         rating_snapshot = float(target.rating or 0)
+        base_snapshot = submission_baseline(target)
+        if fields["title"] != target.title:
+            dup = find_content_by_title(db, fields["title"])
+            if dup is not None and dup.id != target.id:
+                raise ValueError(
+                    f"作品库已有同名作品「{dup.title}」（#{dup.id}）；"
+                    f"若你想修改的是那部作品，请到 /contents/{dup.id} 页申请"
+                )
     else:
         duplicate = find_content_by_title(db, fields["title"])
         if duplicate is not None:
@@ -5717,12 +5975,25 @@ def submit_content(
                 f"作品库已有同名作品「{duplicate.title}」，"
                 f"请直接到该作品页申请修改（/contents/{duplicate.id}/edit）"
             )
+        clear_list = []
+
+    if enforce_limits:
+        _enforce_submission_limits(
+            db, user_id, kind, fields, clear_list, tag_names, target_id
+        )
+
     row = ContentSubmission(
         user_id=user_id,
         kind=kind,
         content_id=target_id,
         status=SUBMISSION_STATUS_PENDING,
         rating=rating_snapshot,
+        base_snapshot=base_snapshot,
+        clear_fields=clear_list or None,
+        reason=reason_value,
+        source_url=source_value,
+        tags=tag_names or None,
+        cover_image_url=cover_image_url or None,
         **fields,
     )
     db.add(row)
@@ -5766,50 +6037,136 @@ def _diff_text(value, limit: int = SUBMISSION_DIFF_TEXT_LIMIT) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
+SUBMISSION_COLUMN_MAP: dict[str, str] = {
+    sub_col: content_col for sub_col, content_col, _ in SUBMISSION_DIFF_FIELDS
+}
+
+
+def submission_baseline(content: Content) -> dict:
+    """从作品取字段基线快照（键用申请列名，如 content_type）。"""
+    return {
+        sub_col: getattr(content, content_col)
+        for sub_col, content_col, _ in SUBMISSION_DIFF_FIELDS
+    }
+
+
+def submission_proposed_changes(
+    row: ContentSubmission, current: Content | None = None
+) -> dict:
+    """这条申请实际想修改的字段及目标值（键为申请列名）。
+
+    核心原则：用户没改过的字段绝不进变更集，避免全字段快照覆盖回滚别人的修改。
+    - 有 base_snapshot 的新申请：只收「提案值 != 基线值」的字段与显式清空字段；
+    - 无 base_snapshot 的历史申请：有 current 就按「提案值 != 线上当前值」取差集，
+      没有 current 才退化为「必填 + 非空客观字段」。
+    """
+    clears = {name for name in (row.clear_fields or []) if name in SUBMISSION_OPTIONAL_FIELDS}
+    base = row.base_snapshot if isinstance(row.base_snapshot, dict) else None
+    changes: dict = {}
+    for sub_col, content_col, _ in SUBMISSION_DIFF_FIELDS:
+        value = getattr(row, sub_col)
+        if sub_col in SUBMISSION_OPTIONAL_FIELDS:
+            if sub_col in clears:
+                # 原值本来就是 None 时无需再清空一次。
+                base_val = base.get(sub_col) if base is not None else (
+                    getattr(current, content_col) if current is not None else None
+                )
+                if base_val is not None:
+                    changes[sub_col] = None
+                continue
+            if value is None:
+                continue
+        if base is not None:
+            if sub_col not in base or value != base[sub_col]:
+                changes[sub_col] = value
+            continue
+        if current is not None and value == getattr(current, content_col):
+            continue
+        changes[sub_col] = value
+    return changes
+
+
+def submission_conflicts(
+    row: ContentSubmission, content: Content | None
+) -> list[str]:
+    """返回存在并发修改冲突的字段（申请列名列表）。
+
+    冲突定义：字段在用户的提案变更集里，但线上当前值既不等于提交时的基线值、
+    也不等于提案值——即用户提交后，又有别人改过同一个字段。
+    """
+    if (
+        row.kind != SUBMISSION_KIND_UPDATE
+        or not isinstance(row.base_snapshot, dict)
+        or content is None
+    ):
+        return []
+    changes = submission_proposed_changes(row, content)
+    conflicts: list[str] = []
+    for sub_col, new_value in changes.items():
+        live_value = getattr(content, SUBMISSION_COLUMN_MAP[sub_col])
+        base_value = row.base_snapshot.get(sub_col)
+        if live_value != base_value and live_value != new_value:
+            conflicts.append(sub_col)
+    return conflicts
+
+
 def submission_diff(
     row: ContentSubmission,
     content: Content | None,
     *,
     type_labels: dict | None = None,
 ) -> list[dict]:
-    """修改申请的新旧对比：返回 [{label, old, new, changed, kept}]。
+    """修改申请的新旧对比，返回含完整值与截断展示值的字典列表。
 
-    审核者不该被要求自己打开作品页逐字比对——这里把差异直接算出来：
-    - changed：新旧不一致；
-    - kept：客观信息留空，实际效果是保持原值（不是「改成空」）。
+    返回项字段：
+    - field / label：申请列名与中文名；
+    - old / new：当前线上值与提案值的展示文本（简介截断到 80 字，仅用于列表排版）；
+    - old_full / new_full / base_text：未截断的完整文本（详情页展示用）；
+    - user_changed：用户是否提出改这一项（不在变更集里即「保持不变」，kept=True）；
+    - changed：应用提案后是否会改变线上当前值；**先用原始值比较再截断**，
+      避免简介第 80 字以后的不同被误判成「没有改动」；
+    - conflict：该项是否与提交后他人的修改冲突。
     """
-    if content is None:
-        return []
     labels = type_labels or {}
+    changes = submission_proposed_changes(row, content)
+    conflicts = set(submission_conflicts(row, content))
     result: list[dict] = []
-    for submission_column, content_column, label in SUBMISSION_DIFF_FIELDS:
-        new_value = getattr(row, submission_column)
-        old_value = getattr(content, content_column)
-        kept = (
-            new_value is None
-            and submission_column in SUBMISSION_OPTIONAL_FIELDS
-        )
-        if submission_column == "content_type":
-            old_text = labels.get(old_value, old_value) if old_value else ""
-            new_text = labels.get(new_value, new_value) if new_value else ""
-        elif submission_column == "rating":
-            old_text = f"{old_value:.1f}" if old_value is not None else ""
-            new_text = f"{new_value:.1f}" if new_value is not None else ""
-        elif submission_column == "summary":
-            old_text = _diff_text(old_value)
-            new_text = _diff_text(new_value)
+    for sub_col, content_col, label in SUBMISSION_DIFF_FIELDS:
+        user_changed = sub_col in changes
+        base_map = row.base_snapshot if isinstance(row.base_snapshot, dict) else {}
+        base_value = base_map.get(sub_col, getattr(content, content_col) if content is not None else None)
+        if content is not None:
+            live_value = getattr(content, content_col)
         else:
-            old_text = "" if old_value is None else str(old_value)
-            new_text = "" if new_value is None else str(new_value)
-        if kept:
-            new_text = old_text
+            # 目标已删除时，拿基线值充作参照，仍能看到用户当时想改成什么。
+            live_value = base_value
+        proposed_value = changes[sub_col] if user_changed else (
+            base_value if content is None else live_value
+        )
+
+        def fmt(val, _col=sub_col):
+            if _col == "content_type":
+                return (labels.get(val, val) if val else "") or ""
+            return "" if val is None else str(val)
+
+        old_full = fmt(live_value)
+        new_full = fmt(proposed_value) if user_changed else old_full
+        base_text = fmt(base_value)
+        old_text = _diff_text(old_full)
+        new_text = _diff_text(new_full)
         result.append(
             {
+                "field": sub_col,
                 "label": label,
                 "old": old_text,
                 "new": new_text,
-                "changed": old_text != new_text,
-                "kept": kept,
+                "old_full": old_full,
+                "new_full": new_full,
+                "base": base_text,
+                "changed": bool(user_changed and proposed_value != live_value),
+                "user_changed": user_changed,
+                "kept": not user_changed,
+                "conflict": sub_col in conflicts,
             }
         )
     return result
@@ -5822,20 +6179,36 @@ def get_content_submission(
     return db.get(ContentSubmission, submission_id)
 
 
+def next_pending_submission_id(db: Session) -> int | None:
+    """取队列里最早提交的一条待审核申请 id（审核页处理完后自动跳下一条用）。"""
+    return db.scalar(
+        select(ContentSubmission.id)
+        .where(ContentSubmission.status == SUBMISSION_STATUS_PENDING)
+        .order_by(ContentSubmission.created_at, ContentSubmission.id)
+        .limit(1)
+    )
+
+
 def list_content_submissions(
     db: Session,
     *,
     user_id: int | None = None,
     status: str | None = None,
+    content_id: int | None = None,
+    kind: str | None = None,
     page: int = 1,
     page_size: int = 20,
 ) -> tuple[int, list[ContentSubmission]]:
-    """作品申请分页（按提交时间倒序）；可按提交人与状态筛选。"""
+    """作品申请分页（按提交时间倒序）；可按提交人、状态、目标作品与类型筛选。"""
     base = select(ContentSubmission)
     if user_id is not None:
         base = base.where(ContentSubmission.user_id == user_id)
     if status is not None:
         base = base.where(ContentSubmission.status == status)
+    if content_id is not None:
+        base = base.where(ContentSubmission.content_id == content_id)
+    if kind is not None:
+        base = base.where(ContentSubmission.kind == kind)
     total = db.scalar(select(func.count()).select_from(base.subquery())) or 0
     items = list(
         db.scalars(
@@ -5855,14 +6228,90 @@ def count_content_submissions(
     *,
     user_id: int | None = None,
     status: str | None = None,
+    kind: str | None = None,
 ) -> int:
-    """作品申请条数；可按提交人与状态筛选。"""
+    """作品申请条数；可按提交人、状态与类型筛选。"""
     stmt = select(func.count()).select_from(ContentSubmission)
     if user_id is not None:
         stmt = stmt.where(ContentSubmission.user_id == user_id)
     if status is not None:
         stmt = stmt.where(ContentSubmission.status == status)
+    if kind is not None:
+        stmt = stmt.where(ContentSubmission.kind == kind)
     return db.scalar(stmt) or 0
+
+
+def withdraw_content_submission(
+    db: Session, submission_id: int, user_id: int
+) -> tuple[ContentSubmission | None, str | None]:
+    """提交人撤回自己的待审核申请；成功后清理暂存封面文件。"""
+    from app import media  # 函数内 import：数据层不依赖媒体模块初始化顺序
+
+    row = get_content_submission(db, submission_id)
+    if row is None or row.user_id != user_id:
+        return None, "申请不存在"
+    if row.status != SUBMISSION_STATUS_PENDING:
+        return row, "只有待审核的申请可以撤回"
+
+    staged_cover = row.cover_image_url
+    result = db.execute(
+        update(ContentSubmission)
+        .where(
+            ContentSubmission.id == submission_id,
+            ContentSubmission.user_id == user_id,
+            ContentSubmission.status == SUBMISSION_STATUS_PENDING,
+        )
+        .values(status=SUBMISSION_STATUS_WITHDRAWN, cover_image_url=None)
+        .execution_options(synchronize_session=False)
+    )
+    if result.rowcount != 1:
+        db.rollback()
+        db.expire(row)
+        return get_content_submission(db, submission_id), "该申请状态已变化，无法撤回"
+    db.commit()
+    if staged_cover:
+        media.remove_cover_file(staged_cover)
+    db.refresh(row)
+    return row, None
+
+
+def count_unread_reviewed_submissions(db: Session, user_id: int) -> int:
+    """提交人尚未查看结果的已审结（通过 / 驳回）申请条数。"""
+    return db.scalar(
+        select(func.count())
+        .select_from(ContentSubmission)
+        .where(
+            ContentSubmission.user_id == user_id,
+            ContentSubmission.status.in_(
+                (SUBMISSION_STATUS_APPROVED, SUBMISSION_STATUS_REJECTED)
+            ),
+            ContentSubmission.user_read_at.is_(None),
+        )
+    ) or 0
+
+
+def mark_reviewed_submissions_read(
+    db: Session, user_id: int, submission_ids: list[int] | None = None
+) -> None:
+    """把当前展示的已审结申请标为已读（只标用户在本页真正看到的行）。"""
+    stmt = (
+        update(ContentSubmission)
+        .where(
+            ContentSubmission.user_id == user_id,
+            ContentSubmission.status.in_(
+                (SUBMISSION_STATUS_APPROVED, SUBMISSION_STATUS_REJECTED)
+            ),
+            ContentSubmission.user_read_at.is_(None),
+        )
+        .values(user_read_at=datetime.now())
+        .execution_options(synchronize_session=False)
+    )
+    if submission_ids is not None:
+        if not submission_ids:
+            return
+        stmt = stmt.where(ContentSubmission.id.in_(submission_ids))
+    db.execute(stmt)
+    db.commit()
 
 
 def decide_content_submission(
@@ -5872,60 +6321,274 @@ def decide_content_submission(
     approve: bool,
     reviewer_id: int,
     note: str = "",
+    field_choices: dict[str, str] | None = None,
+    allow_conflicts: bool = False,
+    apply_cover: bool = True,
+    tag_mode: str = "merge",
 ) -> tuple[ContentSubmission | None, str | None]:
-    """审核作品申请：approve=True 写入 / 更新 contents，False 驳回。
+    """审核作品申请：approve=True 按变更集写入 / 更新 contents，False 驳回。
 
-    返回 (申请, 错误信息)；只有 pending 可处理，重复审核返回错误，
-    保证同一申请不会被写入两次。
+    保证：
+    - 原子占位 + 单事务提交：先执行 ``UPDATE ... WHERE status='pending'`` 抢占处理权，
+      后续所有校验与内容写入在同一事务里；任何失败 ``rollback`` 后申请仍是 pending，
+      既不会「占坑失败卡住单子」，也不会并发重复写库；
+    - 修改申请只应用变更集（submission_proposed_changes），不改的字段保持线上现值；
+    - 冲突保护：存在并发冲突且未显式传 allow_conflicts=True 时拒绝直接通过，
+      引导管理员到详情页逐项选择保留「线上当前值」还是「提案值」；
+    - 通过前二次查重：create 撞已有同名作品、update 改名撞其他作品同名都拒绝落库；
+    - 客观字段经提案写入后计入 content.manual_fields，防 Bangumi TTL 重跑覆盖；
+    - 驳回时清理暂存封面文件；审核说明重置 user_read_at 让提交人收到未读提示。
     """
+    from app import media  # 函数内 import，避免数据层顶层循环依赖
+
+    note_text = (note or "").strip()
+    if len(note_text) > SUBMISSION_MAX_NOTE:
+        return None, f"审核说明不能超过 {SUBMISSION_MAX_NOTE} 字"
+    if tag_mode not in ("merge", "replace", "skip"):
+        tag_mode = "merge"
+
     row = get_content_submission(db, submission_id)
     if row is None:
         return None, "申请不存在"
     if row.status != SUBMISSION_STATUS_PENDING:
-        return None, "该申请已处理"
-    if approve:
-        if row.kind == SUBMISSION_KIND_CREATE:
-            # 新增作品没有可引用评分：先落 0.0（页面显示「暂无评分」），
-            # 真实评分等 Bangumi 补全 / 导入链路写入。
-            content = Content(
-                title=row.title,
-                type=row.content_type,
-                summary=row.summary,
-                rating=0.0,
-                year=row.year,
-                media=row.media,
-                episodes=row.episodes,
-                source_material=row.source_material,
+        return row, "该申请已处理"
+
+    new_status = (
+        SUBMISSION_STATUS_APPROVED if approve else SUBMISSION_STATUS_REJECTED
+    )
+    staged_cover = row.cover_image_url
+    result = db.execute(
+        update(ContentSubmission)
+        .where(
+            ContentSubmission.id == submission_id,
+            ContentSubmission.status == SUBMISSION_STATUS_PENDING,
+        )
+        .values(
+            status=new_status,
+            reviewer_id=reviewer_id or None,
+            reviewed_at=datetime.now(),
+            review_note=note_text or None,
+            user_read_at=None,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    if result.rowcount != 1:
+        db.rollback()
+        db.expire(row)
+        return get_content_submission(db, submission_id), "该申请已处理"
+
+    db.expire(row)
+    row = get_content_submission(db, submission_id)
+    replaced_cover: str | None = None
+    final_tags: list[str] | None = None
+
+    if not approve:
+        row.cover_image_url = None
+        db.commit()
+        if staged_cover:
+            media.remove_cover_file(staged_cover)
+        db.refresh(row)
+        return row, None
+
+    choices = field_choices or {}
+    if row.kind == SUBMISSION_KIND_CREATE:
+        duplicate = find_content_by_title(db, row.title)
+        if duplicate is not None:
+            db.rollback()
+            return (
+                get_content_submission(db, submission_id),
+                f"作品库已存在同名作品「{duplicate.title}」（#{duplicate.id}），不能重复入库；"
+                "可将本条驳回并引导用户到已有作品页申请修改",
             )
-            db.add(content)
-            db.flush()
-            row.applied_content_id = content.id
-        else:
-            content = (
-                get_content(db, row.content_id) if row.content_id is not None else None
-            )
-            if content is None:
-                return None, "目标作品已不存在，无法通过"
-            content.title = row.title
-            content.type = row.content_type
-            content.summary = row.summary
-            # 评分不在此写入：contents.rating 只由外部数据源（Bangumi 等）维护，
-            # 用户提交的修改申请无权改动它。row.rating 只是提交时的原值快照。
-            # 客观信息留空 = 不改动原值：只改简介的申请不该顺手清空年份。
-            for column in ("year", "media", "episodes", "source_material"):
-                value = getattr(row, column)
-                if value is not None:
-                    setattr(content, column, value)
-            row.applied_content_id = content.id
-        row.status = SUBMISSION_STATUS_APPROVED
+        # 用户新增单里明确填了的客观字段也属人工维护，纳入 Bangumi 同步保护；
+        # 留空的字段不标，留给 Bangumi 补全填充。
+        create_manual = sorted(
+            f for f in SUBMISSION_META_MANUAL_FIELDS if getattr(row, f) is not None
+        )
+        content = Content(
+            title=row.title,
+            type=row.content_type,
+            summary=row.summary,
+            rating=0.0,
+            year=row.year,
+            media=row.media,
+            episodes=row.episodes,
+            source_material=row.source_material,
+            image_url=row.cover_image_url if apply_cover else None,
+            manual_fields=create_manual or None,
+        )
+        if row.tags and tag_mode != "skip":
+            final_tags = list(row.tags)
+        db.add(content)
+        db.flush()
+        row.applied_content_id = content.id
     else:
-        row.status = SUBMISSION_STATUS_REJECTED
-    row.reviewer_id = reviewer_id
-    row.reviewed_at = datetime.now()
-    row.review_note = (note or "").strip() or None
+        content = (
+            get_content(db, row.content_id) if row.content_id is not None else None
+        )
+        if content is None:
+            db.rollback()
+            return (
+                get_content_submission(db, submission_id),
+                "目标作品已不存在，无法通过（可改为驳回）",
+            )
+        changes = submission_proposed_changes(row, content)
+        conflicts = submission_conflicts(row, content)
+        if conflicts and not allow_conflicts:
+            db.rollback()
+            return (
+                get_content_submission(db, submission_id),
+                f"该申请与审核期间的最新修改存在 {len(conflicts)} 处字段冲突，"
+                "请打开申请详情页逐项确认后再通过",
+            )
+        if "title" in changes:
+            duplicate = find_content_by_title(db, str(changes["title"]))
+            if duplicate is not None and duplicate.id != content.id:
+                db.rollback()
+                return (
+                    get_content_submission(db, submission_id),
+                    f"修改后的标题与库中另一部作品「{duplicate.title}」（#{duplicate.id}）"
+                    "同名，请先驳回或要求修改标题",
+                )
+        for sub_col, content_col, _ in SUBMISSION_DIFF_FIELDS:
+            if sub_col not in changes:
+                continue
+            # 冲突项若管理员选了「保留当前值」，就跳过不覆盖。
+            if sub_col in conflicts and choices.get(sub_col) == SUBMISSION_CHOICE_CURRENT:
+                continue
+            setattr(content, content_col, changes[sub_col])
+        # 客观信息写入成功后加进人工保护名单（被跳过的不加）。
+        manual = list(content.manual_fields or [])
+        for sub_col in SUBMISSION_META_MANUAL_FIELDS:
+            if sub_col in changes and not (
+                sub_col in conflicts
+                and choices.get(sub_col) == SUBMISSION_CHOICE_CURRENT
+            ):
+                if sub_col not in manual:
+                    manual.append(sub_col)
+        if manual != list(content.manual_fields or []):
+            content.manual_fields = sorted(manual)
+
+        if row.cover_image_url and apply_cover:
+            if content.image_url != row.cover_image_url:
+                replaced_cover = content.image_url
+            content.image_url = row.cover_image_url
+
+        if row.tags and tag_mode != "skip":
+            if tag_mode == "replace":
+                final_tags = list(row.tags)
+            else:
+                existing_tags = list_content_tags(db, content.id)
+                final_tags = normalize_tag_names(
+                    list(existing_tags) + list(row.tags)
+                )[:MAX_CONTENT_TAGS]
+        row.applied_content_id = content.id
+
+    # 把提案快照列在内存里也同步好，保证 db.refresh 后对象一致。
+    row.status = new_status
     db.commit()
+    if final_tags is not None:
+        replace_content_tags(db, row.applied_content_id, final_tags)
+    if replaced_cover:
+        media.remove_cover_file(replaced_cover)
     db.refresh(row)
     return row, None
+
+
+def parse_bangumi_subject_id(raw) -> int | None:
+    """从纯数字或 Bangumi 链接（bgm.tv/subject/123）解析条目 ID，失败返回 None。"""
+    text = str(raw or "").strip()
+    if text.isdigit():
+        value = int(text)
+        return value if value > 0 else None
+    match = re.search(r"(?:bgm\.tv|bangumi\.tv)/subject/(\d+)", text)
+    if match:
+        value = int(match.group(1))
+        return value if value > 0 else None
+    return None
+
+
+def bind_content_bangumi(
+    db: Session,
+    content_id: int,
+    bangumi_input,
+    *,
+    fetcher=None,
+) -> tuple[Content | None, str | None]:
+    """给作品绑定 Bangumi 条目并拉取评分、元数据、封面与题材标签。
+
+    供审核通过后给「用户新增但还没有 Bangumi 来源的作品」补全外部资料。
+    - bangumi_input 支持纯数字 ID 或 https://bgm.tv/subject/<id> 链接；
+    - fetcher 可注入（签名同 bangumi_meta.fetch_subject_meta），测试不联网；
+    - 已绑定其他 Bangumi ID 的作品拒绝改绑；本作品的 manual_fields 人工修正字段
+      在同步时依然受保护，不会被源站值覆盖。
+    """
+    from app import bangumi_meta, media  # 函数内 import，避免循环导入
+    from scripts.import_bangumi import extract_cover_url, extract_tags
+
+    bid = parse_bangumi_subject_id(bangumi_input)
+    if bid is None:
+        return None, "请输入有效的 Bangumi 条目 ID 或链接（如 12345 或 https://bgm.tv/subject/12345）"
+    content = get_content(db, content_id)
+    if content is None:
+        return None, "作品不存在"
+    if content.bangumi_id is not None and content.bangumi_id != bid:
+        return (
+            content,
+            f"该作品已绑定 Bangumi #{content.bangumi_id}，不能改绑其他条目",
+        )
+    existing = db.scalar(
+        select(Content).where(Content.bangumi_id == bid, Content.id != content.id)
+    )
+    if existing is not None:
+        return (
+            content,
+            f"Bangumi #{bid} 已绑定在作品「{existing.title}」（#{existing.id}）上，不能重复绑定",
+        )
+
+    load = fetcher or bangumi_meta.fetch_subject_meta
+    try:
+        raw = load(bid)
+    except Exception as exc:
+        return content, f"从 Bangumi 拉取数据失败：{exc}"
+    subject = (raw or {}).get("subject") or {}
+    if not isinstance(subject, dict) or not subject:
+        return content, "Bangumi 返回的条目数据为空"
+
+    content.bangumi_id = bid
+    content.source_url = f"https://bgm.tv/subject/{bid}"
+    rating_info = subject.get("rating") or {}
+    score = rating_info.get("score")
+    if isinstance(score, (int, float)) and not isinstance(score, bool) and score > 0:
+        content.rating = float(score)
+    total = rating_info.get("total")
+    if isinstance(total, int) and not isinstance(total, bool) and total >= 0:
+        content.rating_count = total
+    name = (subject.get("name") or "").strip()
+    if name and name != content.title and not content.title_original:
+        content.title_original = name[:200]
+
+    remote_cover = extract_cover_url(subject)
+    if remote_cover and not content.image_url:
+        content.remote_image_url = remote_cover
+    db.commit()
+
+    # 复用既有元数据补全（内含 studios / Staff / 客观字段，且尊重 manual_fields）。
+    bangumi_meta.sync_content_meta(db, content, payload=raw)
+
+    # 封面：已有提案封面不动；没有封面时按需下载一次，失败留 remote_image_url 兜底。
+    if remote_cover and not content.image_url:
+        media.fetch_cover_on_demand(content)
+
+    bgm_tags = extract_tags(subject, limit=MAX_CONTENT_TAGS)
+    if bgm_tags:
+        merged = normalize_tag_names(
+            list(list_content_tags(db, content.id)) + bgm_tags
+        )[:MAX_CONTENT_TAGS]
+        replace_content_tags(db, content.id, merged)
+
+    db.refresh(content)
+    return content, None
 
 
 # ---------- 御宅成分检测：Bangumi 收藏快照 / 报告 ----------
@@ -7987,8 +8650,15 @@ def list_cover_reference_names(db: Session) -> set[str]:
     rows = db.execute(
         select(Content.image_url).where(Content.image_url.is_not(None))
     ).all()
+    # 待审核提案里暂存的封面也算「被引用」，否则容量巡检会把它当孤儿文件清掉。
+    pending_covers = db.execute(
+        select(ContentSubmission.cover_image_url).where(
+            ContentSubmission.cover_image_url.is_not(None),
+            ContentSubmission.status == SUBMISSION_STATUS_PENDING,
+        )
+    ).all()
     names: set[str] = set()
-    for (url,) in rows:
+    for (url,) in list(rows) + list(pending_covers):
         if url and url.startswith("/covers/"):
             name = url.rpartition("/")[2]
             if name:

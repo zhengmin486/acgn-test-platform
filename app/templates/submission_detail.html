@@ -1,0 +1,307 @@
+{% extends "base_content.html" %}
+{% block title %}申请 #{{ submission.id }} · {{ '作品审核' if is_staff else '作品申请详情' }}{% endblock %}
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+    <div>
+        <h1 class="h3 mb-1 section-heading">作品申请 #{{ submission.id }}</h1>
+        <div class="small text-muted">
+            <span class="badge bg-info text-dark">{{ kind_labels.get(submission.kind, submission.kind) }}</span>
+            {% if submission.status == 'pending' %}<span class="badge bg-warning text-dark">{{ status_labels.get(submission.status) }}</span>
+            {% elif submission.status == 'approved' %}<span class="badge bg-success">{{ status_labels.get(submission.status) }}</span>
+            {% else %}<span class="badge bg-secondary">{{ status_labels.get(submission.status, submission.status) }}</span>{% endif %}
+        </div>
+    </div>
+    <div class="d-flex flex-wrap gap-2">
+        {% if is_staff %}
+        <a class="btn btn-outline-secondary btn-sm" href="/manage/submissions">返回审核列表</a>
+        {% else %}
+        <a class="btn btn-outline-secondary btn-sm" href="/me?tab=submissions">&larr; 我的作品申请</a>
+        {% endif %}
+        {% if is_owner %}
+        <a class="btn btn-outline-secondary btn-sm" href="/me?tab=submissions">个人空间</a>
+        {% endif %}
+    </div>
+</div>
+
+{% if decided == 'next' %}
+<div class="alert alert-success py-2">上一条申请已处理，已自动为你打开下一条待审核申请。</div>
+{% elif decided == 'ok' %}
+<div class="alert alert-success py-2">已处理该作品申请。</div>
+{% elif decided == 'error' %}
+<div class="alert alert-danger py-2">处理失败：{{ reason or '未知原因' }}</div>
+{% endif %}
+{% if bound == 'ok' %}
+<div class="alert alert-success py-2">已绑定 Bangumi 条目并同步评分、元数据与封面资料。</div>
+{% endif %}
+{% if bind_err %}
+<div class="alert alert-danger py-2">Bangumi 绑定失败：{{ bind_err }}</div>
+{% endif %}
+
+{% if submission.status == 'pending' and conflicts %}
+<div class="alert alert-warning py-2">
+    <strong>检测到 {{ conflicts|length }} 处并发修改冲突：</strong>
+    你提交后有其他人修改了「{{ conflict_labels }}」等字段（见下表黄色行）。
+    请选择每一行保留「当前线上值」还是采用「提案值」后再通过。
+</div>
+{% endif %}
+
+<div class="card app-card mb-3">
+    <div class="card-body">
+        <div class="small text-muted mb-2">
+            提交人：{{ usernames.get(submission.user_id, '用户 #' ~ submission.user_id) }}
+            · 提交于 {{ submission.created_at.strftime('%Y-%m-%d %H:%M') }}
+            {% if submission.reviewed_at %}
+            · 处理于 {{ submission.reviewed_at.strftime('%Y-%m-%d %H:%M') }}
+            {% if submission.reviewer_id %}（审核人：{{ usernames.get(submission.reviewer_id, '账号 #' ~ submission.reviewer_id) }}）{% endif %}
+            {% endif %}
+        </div>
+
+        {% if submission.kind == 'update' %}
+        <div class="mb-2">
+            修改目标：
+            {% if target %}
+            <a href="/contents/{{ target.id }}">{{ target.title }}</a>
+            <span class="text-muted small">（作品 #{{ target.id }}{% if target.bangumi_id %} · Bangumi #{{ target.bangumi_id }}{% endif %}）</span>
+            {% else %}
+            <span class="text-danger fw-semibold">作品 #{{ submission.content_id }}（已删除，无法通过修改）</span>
+            {% endif %}
+        </div>
+        {% elif submission.status == 'approved' and applied %}
+        <div class="mb-2">
+            已入库作品：<a href="/contents/{{ applied.id }}">{{ applied.title }}</a>（作品 #{{ applied.id }}）
+            {% if not applied.bangumi_id and is_staff %}
+            <span class="text-muted small">尚未关联 Bangumi 数据源，可在下方绑定补全评分与封面。</span>
+            {% endif %}
+        </div>
+        {% endif %}
+
+        {% if submission.reason %}
+        <div class="mb-2">
+            <span class="small text-muted">{{ '修改理由' if submission.kind == 'update' else '补充说明' }}：</span>
+            <span style="white-space: pre-wrap;">{{ submission.reason }}</span>
+        </div>
+        {% endif %}
+        {% if submission.source_url %}
+        <div class="mb-2 small">
+            参考来源：<a href="{{ submission.source_url }}" target="_blank" rel="noopener noreferrer nofollow">{{ submission.source_url }}</a>
+        </div>
+        {% endif %}
+        {% if submission.tags %}
+        <div class="mb-2">
+            <span class="small text-muted">标签建议：</span>
+            {% for tag in submission.tags %}<span class="badge bg-secondary me-1">{{ tag }}</span>{% endfor %}
+        </div>
+        {% endif %}
+        {% if submission.review_note %}
+        <div class="alert alert-light border small mb-0 mt-2 py-2">审核说明：{{ submission.review_note }}</div>
+        {% endif %}
+
+        {% if is_owner and submission.status in ('pending', 'rejected', 'withdrawn') %}
+        <div class="d-flex flex-wrap gap-2 mt-3">
+            {% if submission.status == 'pending' %}
+            <form method="post" action="/me/submissions/{{ submission.id }}/withdraw"
+                  data-confirm="确定撤回这条申请吗？撤回后仍可基于原稿修改重提。" data-confirm-title="撤回申请">
+                <button class="btn btn-outline-secondary btn-sm" type="submit">撤回申请</button>
+            </form>
+            {% else %}
+            <a class="btn btn-outline-primary btn-sm"
+               href="{% if submission.kind == 'update' %}/contents/{{ submission.content_id }}/edit?from_id={{ submission.id }}{% else %}/submit?from_id={{ submission.id }}{% endif %}">基于此稿修改后重提</a>
+            {% endif %}
+        </div>
+        {% endif %}
+    </div>
+</div>
+
+{# ===== 提案内容 / 新旧对比 ===== #}
+<div class="card table-card mb-3">
+    <div class="card-body pb-2">
+        <h2 class="h6 fw-bold mb-1">{% if submission.kind == 'update' %}资料对比（完整值）{% else %}提案内容{% endif %}</h2>
+        {% if submission.kind == 'update' %}
+        <p class="text-muted small mb-2">只应用「用户提案」一列中实际提出修改的字段；标「保持不变」的字段以线上最新值为准。</p>
+        {% endif %}
+    </div>
+
+    {% if submission.kind == 'update' %}
+    <div class="table-responsive">
+        <table class="table table-bordered align-top mb-0">
+            <thead>
+                <tr>
+                    <th style="width:10%">字段</th>
+                    <th style="width:25%">提交时基线</th>
+                    <th style="width:30%">当前线上值</th>
+                    <th style="width:35%">用户提案</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for d in diff %}
+                <tr{% if d.conflict and submission.status == 'pending' %} class="table-warning"{% elif not d.user_changed %} class="text-muted"{% endif %}>
+                    <th class="fw-semibold">
+                        {{ d.label }}
+                        {% if d.conflict and submission.status == 'pending' %}
+                        <div><span class="badge bg-warning text-dark mt-1">并发冲突</span></div>
+                        {% endif %}
+                    </th>
+                    <td class="text-break" style="white-space: pre-wrap;">{{ d.base or '—' }}</td>
+                    <td class="text-break" style="white-space: pre-wrap;">{{ d.old_full or '—' }}</td>
+                    <td class="text-break" style="white-space: pre-wrap;">
+                        {% if d.user_changed %}
+                        <div>{{ d.new_full if d.new_full else '（清空为未指定）' }}</div>
+                        {% else %}
+                        <div class="small text-muted">保持不变（未提出修改）</div>
+                        {% endif %}
+                        {% if d.conflict and submission.status == 'pending' and is_staff %}
+                        <div class="mt-2 p-2 border rounded bg-body small" style="white-space: normal;">
+                            <div class="fw-semibold mb-1">此项审核期间被他人改过，通过后：</div>
+                            <label class="d-block mb-1">
+                                <input class="form-check-input me-1" type="radio" name="resolution__{{ d.field }}" value="current" checked form="detail-approve-form">
+                                保留当前线上值（{{ d.old_full|truncate(30) }}）
+                            </label>
+                            <label class="d-block">
+                                <input class="form-check-input me-1" type="radio" name="resolution__{{ d.field }}" value="proposal" form="detail-approve-form">
+                                采用提案值（{{ (d.new_full or '清空')|truncate(30) }}）
+                            </label>
+                        </div>
+                        {% endif %}
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% if target and submission.content_type != target.type %}
+    <div class="alert alert-warning m-3 mb-3 py-2 small mb-0">
+        类型变更提醒：由「{{ type_labels.get(target.type, target.type) }}」改为「{{ type_labels.get(submission.content_type, submission.content_type) }}」。
+        原有标签与 Staff 关联不会自动删除，请确认媒介（当前：{{ target.media or '未填' }}）与标签在新类型下依然合理。
+    </div>
+    {% endif %}
+    {% else %}
+    <div class="table-responsive">
+        <table class="table table-bordered mb-0">
+            <tbody>
+                <tr><th style="width:120px">标题</th><td>{{ submission.title }}</td></tr>
+                <tr><th>类型</th><td>{{ type_labels.get(submission.content_type, submission.content_type) }}</td></tr>
+                <tr><th>简介</th><td class="text-break" style="white-space: pre-wrap;">{{ submission.summary }}</td></tr>
+                <tr><th>年份</th><td>{{ submission.year or '—' }}</td></tr>
+                <tr><th>媒介</th><td>{{ submission.media or '—' }}</td></tr>
+                <tr><th>话数</th><td>{{ submission.episodes or '—' }}</td></tr>
+                <tr><th>原作载体</th><td>{{ submission.source_material or '—' }}</td></tr>
+            </tbody>
+        </table>
+    </div>
+    {% endif %}
+
+    {% if submission.cover_image_url %}
+    <div class="p-3 border-top d-flex flex-wrap align-items-center gap-4">
+        {% if target and target.image_url %}
+        <div>
+            <div class="small text-muted mb-1">当前封面</div>
+            <img src="{{ thumb_src(target.image_url) }}" alt="当前封面" width="90" class="rounded border">
+        </div>
+        {% endif %}
+        <div>
+            <div class="small text-muted mb-1">提案封面{% if submission.status == 'approved' %}（已通过）{% endif %}</div>
+            <a href="{{ full_src(submission.cover_image_url) }}" target="_blank">
+                <img src="{{ thumb_src(submission.cover_image_url) }}" alt="提案封面" width="90" class="rounded border">
+            </a>
+        </div>
+    </div>
+    {% endif %}
+</div>
+
+{% if submission.status == 'pending' and other_pending and is_staff %}
+<div class="alert alert-info py-2">
+    同一目标作品还有 {{ other_pending|length }} 条待审核申请：
+    {% for item in other_pending %}
+    <a href="/submissions/{{ item.id }}" class="me-2">#{{ item.id }}（{{ usernames.get(item.user_id, '用户 #' ~ item.user_id) }}）</a>
+    {% endfor %}
+    <div class="small mt-1">每次通过只写入各单自己改过的字段；若多份申请改了同一字段，后审的一份在冲突未处理时会提示确认。</div>
+</div>
+{% endif %}
+
+{% if title_duplicate and submission.status == 'pending' %}
+<div class="alert alert-danger py-2">
+    同名预警：作品库已有同名作品「<a href="/contents/{{ title_duplicate.id }}" target="_blank">{{ title_duplicate.title }}</a>」（#{{ title_duplicate.id }}）。
+    直接通过会被系统拦截入库，建议驳回并说明已有条目，或让用户改走该作品的资料修改申请。
+</div>
+{% endif %}
+
+{# ===== staff 审核操作区 ===== #}
+{% if is_staff and submission.status == 'pending' %}
+<div class="card app-card mb-3">
+    <div class="card-body">
+        <h2 class="h6 fw-bold mb-3">审核处理</h2>
+        {% if submission.kind == 'update' and target is none %}
+        <div class="alert alert-warning py-2">目标作品已删除，不能执行「通过」，请填写原因驳回（也可联系提交人重新提单）。</div>
+        {% endif %}
+
+        <form id="detail-approve-form" method="post" action="/manage/submissions/{{ submission.id }}/approve"
+              data-confirm="确认通过申请 #{{ submission.id }} 并写入内容库吗？" data-confirm-title="通过申请">
+            <input type="hidden" name="origin" value="detail">
+            <div class="row g-3 align-items-end">
+                {% if submission.cover_image_url %}
+                <div class="col-auto">
+                    <div class="form-check mb-2">
+                        <input class="form-check-input" type="checkbox" name="apply_cover" value="1" id="apply-cover" checked>
+                        <label class="form-check-label small" for="apply-cover">同时采用提案封面</label>
+                    </div>
+                </div>
+                {% endif %}
+                {% if submission.tags %}
+                <div class="col-auto">
+                    <label class="form-label small mb-1" for="tag-mode">标签建议处理</label>
+                    <select class="form-select form-select-sm" id="tag-mode" name="tag_mode">
+                        <option value="merge" selected>与现有标签合并</option>
+                        <option value="replace">整体替换现有标签</option>
+                        <option value="skip">本次不应用标签建议</option>
+                    </select>
+                </div>
+                {% endif %}
+                <div class="col-12 col-md-7">
+                    <label class="form-label small mb-1" for="approve-note">审核留言（选填，通过/驳回都会展示给提交人）</label>
+                    <input class="form-control form-control-sm" id="approve-note" type="text" name="note" maxlength="500" placeholder="例如：感谢补充，已核对 Bangumi 官方信息">
+                </div>
+                <div class="col-12 col-md-auto">
+                    {% if submission.kind == 'update' and target is none %}
+                    <button class="btn btn-success btn-sm" type="button" disabled title="目标作品已删除">目标已删除，无法通过</button>
+                    {% else %}
+                    <button class="btn btn-success btn-sm" type="submit">确认通过</button>
+                    {% endif %}
+                </div>
+            </div>
+        </form>
+
+        <form method="post" action="/manage/submissions/{{ submission.id }}/reject" class="mt-3 pt-3 border-top">
+            <input type="hidden" name="origin" value="detail">
+            <div class="row g-2 align-items-center">
+                <div class="col-12 col-md-9">
+                    <input class="form-control form-control-sm" type="text" name="note" maxlength="500"
+                           placeholder="驳回原因 / 修改建议（选填，建议写清楚方便提交人改完重提）">
+                </div>
+                <div class="col-12 col-md-auto">
+                    <button class="btn btn-outline-danger btn-sm" type="submit">驳回该申请</button>
+                </div>
+            </div>
+        </form>
+    </div>
+</div>
+{% endif %}
+
+{# ===== staff Bangumi 绑定补全 ===== #}
+{% if is_staff and bind_target and not bind_target.bangumi_id %}
+<div class="card app-card">
+    <div class="card-body">
+        <h2 class="h6 fw-bold mb-1">关联 Bangumi 数据源补全</h2>
+        <p class="text-muted small mb-2">为「{{ bind_target.title }}」（作品 #{{ bind_target.id }}）绑定 Bangumi 条目后，会自动拉取评分、评分人数、年份/媒介/话数、Staff 与封面并合并题材标签；不覆盖已人工修正的字段。</p>
+        <form method="post" action="/manage/submissions/{{ submission.id }}/bind-bangumi" class="row g-2 align-items-center">
+            <div class="col-12 col-md-6">
+                <input class="form-control form-control-sm" type="text" name="bangumi_id" required
+                       value="{{ suggest_bangumi_id or '' }}" placeholder="Bangumi 条目 ID（如 400602）或 https://bgm.tv/subject/400602">
+            </div>
+            <div class="col-12 col-md-auto">
+                <button class="btn btn-primary btn-sm" type="submit">绑定并同步资料</button>
+            </div>
+        </form>
+    </div>
+</div>
+{% endif %}
+{% endblock %}

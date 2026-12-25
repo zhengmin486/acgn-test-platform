@@ -4,14 +4,14 @@
 {% block title %}作品审核{% endblock %}
 {% block content %}
 <h1 class="h3 mb-1 section-heading">作品审核</h1>
-<p class="text-muted small mb-3">用户提交的新增 / 修改提案，通过后才会写入内容库。</p>
+<p class="text-muted small mb-3">用户提交的新增 / 修改提案，通过后才会写入内容库。点标题可进详情看完整对比、处理字段冲突。</p>
 {% include "_manage_nav.html" %}
 
-{% if done %}
-<div class="alert alert-success py-2">已处理 {{ done }} 条作品申请。</div>
-{% endif %}
-{% if failed %}
-<div class="alert alert-warning py-2">{{ failed }} 条未处理（可能已经被处理过，或已不存在）。</div>
+{% if done is not none or failed is not none %}
+<div class="alert {% if failed %}alert-warning{% else %}alert-success{% endif %} py-2">
+    本次新处理 {{ done or 0 }} 条作品申请{% if failed %}，{{ failed }} 条未处理{% endif %}。
+    {% if failed and reason %}<div class="small mt-1">未处理原因示例：{{ reason }}</div>{% endif %}
+</div>
 {% endif %}
 {% if decided == 'ok' %}
 <div class="alert alert-success py-2">已处理该作品申请。</div>
@@ -23,29 +23,49 @@
     ('pending', '待审核', 'pending'),
     ('approved', '已通过', 'approved'),
     ('rejected', '已驳回', 'rejected'),
+    ('withdrawn', '已撤回', 'withdrawn'),
     ('', '全部', 'all')
 ] %}
-<div class="tag-filter mb-3">
+<div class="tag-filter mb-2">
     {% for key, label, count_key in filter_items %}
     <a class="tag-chip{% if status_filter == key %} active{% endif %}"
-       href="/manage/submissions?status={{ key }}">
+       href="/manage/submissions?status={{ key }}{% if kind_filter %}&amp;kind={{ kind_filter }}{% endif %}">
         {{ label }}<span class="tag-count">{{ counts.get(count_key, 0) }}</span>
     </a>
     {% endfor %}
+</div>
+<div class="tag-filter mb-3">
+    <span class="text-muted small me-1">类型</span>
+    {% for code, label in [('create', '新增作品'), ('update', '修改作品')] %}
+    <a class="tag-chip{% if kind_filter == code %} active{% endif %}"
+       href="/manage/submissions?status={{ status_filter if status_filter else 'all' }}&amp;kind={{ code }}">{{ label }}</a>
+    {% endfor %}
+    {% if kind_filter %}
+    <a class="tag-chip" href="/manage/submissions?status={% if status_filter %}{{ status_filter }}{% else %}all{% endif %}">不限类型</a>
+    {% endif %}
 </div>
 
 {% if not submissions %}
 <div class="detail-empty">当前没有符合条件的作品申请。</div>
 {% else %}
 <div class="admin-panel" data-admin-scope data-bulk-form="bulk-approve,bulk-reject" data-page-size="20">
-{# 批量处理表单：勾选框在表格里，用 form 属性挂到「通过」这个主动作上（无 JS 时
-   也能用）；「驳回」那份由 JS 在点击时把选中项补进表单——勾选框只能归属一个表单。 #}
+{# 勾选框在表格里，用 form 属性挂到「通过」表单上（无 JS 时也能批量通过）；
+   「驳回」没有归属勾选框，由本页底部脚本在提交 #bulk-reject 时把勾选 id 写进隐藏 input。
+   返回字段 return_status / return_page / kind 让审核完留在原队列与页码。 #}
 <form id="bulk-approve" method="post" action="/manage/submissions/approve"
       class="admin-bulkform" data-id-field="ids"
-      data-verb="通过" data-entity="申请" data-confirm-tail=""></form>
+      data-verb="通过" data-entity="申请" data-confirm-tail="">
+    <input type="hidden" name="return_status" value="{{ status_filter }}">
+    <input type="hidden" name="return_page" value="{{ page }}">
+    <input type="hidden" name="kind" value="{{ kind_filter }}">
+</form>
 <form id="bulk-reject" method="post" action="/manage/submissions/reject"
       class="admin-bulkform" data-id-field="ids"
-      data-verb="驳回" data-entity="申请" data-confirm-tail=""></form>
+      data-verb="驳回" data-entity="申请" data-confirm-tail="">
+    <input type="hidden" name="return_status" value="{{ status_filter }}">
+    <input type="hidden" name="return_page" value="{{ page }}">
+    <input type="hidden" name="kind" value="{{ kind_filter }}">
+</form>
 
 <div class="card table-card">
     <div class="table-responsive admin-table">
@@ -54,11 +74,11 @@
                 <tr>
                     <th class="cell-check">
                         <input class="form-check-input" type="checkbox" data-select-all
-                               aria-label="全选本页待审核申请">
+                               aria-label="全选本页可批量处理的待审核申请">
                     </th>
                     <th>ID</th>
                     <th>申请</th>
-                    <th>标题 / 简介</th>
+                    <th>标题 / 简介 / 对比</th>
                     <th>类型</th>
                     <th>提交人</th>
                     <th>提交时间</th>
@@ -67,29 +87,40 @@
             </thead>
             <tbody>
                 {% for s in submissions %}
+                {% set target = contents.get(s.content_id) if s.kind == 'update' else none %}
+                {% set can_approve_here = s.status == 'pending' and not (s.kind == 'update' and target is none) %}
                 <tr data-row-id="{{ s.id }}">
                     <td class="cell-check">
-                        {% if s.status == 'pending' %}
+                        {% if can_approve_here %}
                         <input class="form-check-input" type="checkbox" data-row-check
                                name="ids" value="{{ s.id }}" form="bulk-approve"
                                aria-label="选择申请 {{ s.id }}">
                         {% endif %}
                     </td>
-                    <td class="cell-id" data-label="ID">{{ s.id }}</td>
+                    <td class="cell-id" data-label="ID">
+                        <a href="/submissions/{{ s.id }}">#{{ s.id }}</a>
+                    </td>
                     <td class="cell-kind" data-label="申请">
                         <span class="badge bg-info text-dark">{{ kind_labels.get(s.kind, s.kind) }}</span>
                     </td>
                     <td class="cell-title" data-label="标题 / 简介">
-                        <div>{{ s.title }}</div>
+                        <div><a href="/submissions/{{ s.id }}" class="fw-semibold">{{ s.title }}</a></div>
                         <div class="small text-muted">
                             {{ s.summary[:60] }}{% if s.summary|length > 60 %}…{% endif %}
                         </div>
+                        {% if s.reason %}
+                        <div class="small mt-1"><span class="text-muted">理由：</span>{{ s.reason|truncate(50) }}</div>
+                        {% endif %}
+                        <div class="small mt-1 d-flex flex-wrap gap-2 align-items-center">
+                            {% if s.source_url %}<a href="{{ s.source_url }}" target="_blank" rel="noopener noreferrer nofollow" class="small">参考链接</a>{% endif %}
+                            {% if s.tags %}<span class="text-muted">标签建议 {{ s.tags|length }} 个</span>{% endif %}
+                            {% if s.cover_image_url %}<span class="badge bg-secondary">含封面提案</span>{% endif %}
+                        </div>
                         {% if s.kind == 'update' %}
-                        {% set target = contents.get(s.content_id) %}
-                        <div class="small text-muted">
+                        <div class="small text-muted mt-1">
                             修改目标：
                             {% if target %}<a href="/contents/{{ target.id }}">{{ target.title }}</a>
-                            {% else %}作品 #{{ s.content_id }}（已删除）{% endif %}
+                            {% else %}<span class="text-danger">作品 #{{ s.content_id }}（已删除）</span>{% endif %}
                         </div>
                         {% set diff = diffs.get(s.id, []) %}
                         {% set changed = diff | selectattr('changed') | list %}
@@ -98,21 +129,25 @@
                             <tbody>
                                 {% for d in changed %}
                                 <tr>
-                                    <th>{{ d.label }}</th>
+                                    <th>{{ d.label }}{% if d.conflict %}<span class="badge bg-warning text-dark ms-1">冲突</span>{% endif %}</th>
                                     <td class="diff-old">{{ d.old or '—' }}</td>
                                     <td class="diff-arrow">&rarr;</td>
-                                    <td class="diff-new">{{ d.new or '—' }}</td>
+                                    <td class="diff-new">{{ d.new or '（清空）' }}</td>
                                 </tr>
                                 {% endfor %}
                             </tbody>
                         </table>
+                        <a class="small" href="/submissions/{{ s.id }}">查看完整对比与全部字段 &rarr;</a>
                         {% elif diff %}
-                        <div class="small text-muted mt-1">与当前内容一致，没有实际改动。</div>
+                        <div class="small text-muted mt-1">提案与当前线上无实质差异（可能已被他人改成同样内容）。</div>
                         {% endif %}
                         {% endif %}
                     </td>
                     <td class="cell-type" data-label="类型">
                         <span class="badge detail-type-badge-sm">{{ type_labels.get(s.content_type, s.content_type) }}</span>
+                        {% if target and target.type != s.content_type %}
+                        <div class="small text-warning mt-1">原：{{ type_labels.get(target.type, target.type) }}</div>
+                        {% endif %}
                     </td>
                     <td class="cell-user small" data-label="提交人">
                         {{ usernames.get(s.user_id, '用户 #' ~ s.user_id) }}
@@ -122,18 +157,38 @@
                     </td>
                     <td class="cell-actions" data-label="操作">
                         {% if s.status == 'pending' %}
-                        <form method="post" action="/manage/submissions/{{ s.id }}/approve" class="d-inline">
-                            <button class="btn btn-sm btn-success" type="submit">通过</button>
-                        </form>
-                        <form method="post" action="/manage/submissions/{{ s.id }}/reject" class="d-inline">
-                            <input class="form-control form-control-sm d-inline-block align-middle submission-note"
-                                   name="note" placeholder="驳回说明（可选）">
-                            <button class="btn btn-sm btn-outline-danger align-middle" type="submit">驳回</button>
-                        </form>
+                        <div class="d-flex flex-column gap-2 align-items-start">
+                            <div>
+                                {% if s.kind == 'update' and target is none %}
+                                <span class="small text-danger d-block mb-1">目标已删除，无法通过</span>
+                                {% elif conflict_counts.get(s.id, 0) > 0 %}
+                                <a class="btn btn-sm btn-warning" href="/submissions/{{ s.id }}">处理 {{ conflict_counts.get(s.id) }} 处冲突后通过</a>
+                                {% else %}
+                                <form method="post" action="/manage/submissions/{{ s.id }}/approve" class="d-inline"
+                                      data-confirm="确认通过申请 #{{ s.id }}「{{ s.title|truncate(20) }}」并写入内容库吗？"
+                                      data-confirm-title="通过申请">
+                                    <input type="hidden" name="return_status" value="{{ status_filter }}">
+                                    <input type="hidden" name="return_page" value="{{ page }}">
+                                    <input type="hidden" name="kind" value="{{ kind_filter }}">
+                                    <button class="btn btn-sm btn-success" type="submit">通过</button>
+                                </form>
+                                {% endif %}
+                            </div>
+                            <form method="post" action="/manage/submissions/{{ s.id }}/reject" class="d-inline mb-0">
+                                <input type="hidden" name="return_status" value="{{ status_filter }}">
+                                <input type="hidden" name="return_page" value="{{ page }}">
+                                <input type="hidden" name="kind" value="{{ kind_filter }}">
+                                <input class="form-control form-control-sm d-inline-block align-middle submission-note"
+                                       name="note" maxlength="500" placeholder="驳回说明（可选）">
+                                <button class="btn btn-sm btn-outline-danger align-middle" type="submit">驳回</button>
+                            </form>
+                            <a class="small text-muted" href="/submissions/{{ s.id }}">详情 / 完整审核</a>
+                        </div>
                         {% else %}
                         <span class="small text-muted">
-                            {{ status_labels.get(s.status, s.status) }}{% if s.review_note %} · {{ s.review_note }}{% endif %}
+                            {{ status_labels.get(s.status, s.status) }}{% if s.review_note %} · {{ s.review_note|truncate(60) }}{% endif %}
                         </span>
+                        <div><a class="small" href="/submissions/{{ s.id }}">查看详情</a></div>
                         {% endif %}
                     </td>
                 </tr>
@@ -145,21 +200,45 @@
 
 <div class="admin-bulkbar">
     <span class="admin-sel-info">已选 <b data-sel-count>0</b> 条</span>
-    {# 窄屏表头整行隐藏，全选框移到批量栏里，手指才够得着 #}
     <label class="admin-select-all-mobile">
         <input class="form-check-input" type="checkbox" data-select-all aria-label="全选本页">
         <span>全选本页</span>
     </label>
     <input class="form-control form-control-sm admin-bulk-note" type="text" name="note"
-           form="bulk-reject" maxlength="200" placeholder="批量驳回说明（可选）">
+           form="bulk-reject" maxlength="500" placeholder="批量驳回说明（可选）">
     <button class="btn btn-sm btn-success" type="submit" form="bulk-approve"
             data-bulk-submit>批量通过</button>
     <button class="btn btn-sm btn-outline-danger" type="submit" form="bulk-reject"
             data-bulk-submit>批量驳回</button>
-    {% if total_pages > 1 %}
-    {{ pager('/manage/submissions?status=' ~ (status_filter|urlencode) ~ '&', page, total_pages) }}
-    {% endif %}
 </div>
+{% if total_pages > 1 %}
+<div class="mt-3">
+    {{ pager('/manage/submissions?status=' ~ (status_filter|urlencode) ~ '&kind=' ~ (kind_filter|urlencode) ~ '&', page, total_pages) }}
 </div>
+{% endif %}
+</div>
+
+<script>
+(function () {
+    var rejectForm = document.getElementById("bulk-reject");
+    if (!rejectForm) return;
+    /* admin_table.js 只负责确认文案，不会替非 AJAX 的 bulk-reject 拼装勾选 id；
+       这里在表单提交时（早于 document 级确认拦截）把勾选框幂等写进本表单。
+       勾选框本身 form="bulk-approve"，不会自动进 bulk-reject，所以要显式同步。 */
+    rejectForm.addEventListener("submit", function () {
+        var old = rejectForm.querySelectorAll("input[data-bulk-synced]");
+        Array.prototype.forEach.call(old, function (el) { el.remove(); });
+        var boxes = document.querySelectorAll("[data-admin-scope] input[data-row-check]:checked");
+        Array.prototype.forEach.call(boxes, function (box) {
+            var input = document.createElement("input");
+            input.type = "hidden";
+            input.name = "ids";
+            input.value = box.value;
+            input.setAttribute("data-bulk-synced", "1");
+            rejectForm.appendChild(input);
+        });
+    });
+})();
+</script>
 {% endif %}
 {% endblock %}

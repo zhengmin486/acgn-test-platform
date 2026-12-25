@@ -604,13 +604,16 @@ def sync_content_meta(
         persons,
     )
 
-    if meta["media"]:
+    # 人工修正保护：用户提案审核通过写进 manual_fields 的客观字段，源站重跑时不覆盖，
+    # 避免「用户改对的话数 / 媒介，过了 TTL 又被源站旧值冲回去」。
+    manual = set(content.manual_fields or [])
+    if meta["media"] and "media" not in manual:
         content.media = meta["media"]
-    if meta["source_material"]:
+    if meta["source_material"] and "source_material" not in manual:
         content.source_material = meta["source_material"]
-    if meta["episodes"]:
+    if meta["episodes"] and "episodes" not in manual:
         content.episodes = meta["episodes"]
-    if meta["year"] and not content.year:
+    if meta["year"] and not content.year and "year" not in manual:
         content.year = meta["year"]
     # 原文简介：只在为空、且确实与中文简介不同时写入。
     # 不覆盖已有值（可能是人工维护）；相同则跳过，否则详情页会出现两份一样的文字、

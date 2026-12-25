@@ -150,7 +150,7 @@
     </li>
     <li class="nav-item">
         <a class="nav-link space-tab{% if tab == 'submissions' %} active{% endif %}"
-           href="/me?tab=submissions">作品申请（{{ submissions_count }}）</a>
+           href="/me?tab=submissions">作品申请（{{ submissions_count }}）{% if submissions_unread %}<span class="badge bg-danger text-white ms-1" title="有 {{ submissions_unread }} 条审核结果尚未查看">{{ submissions_unread }} 条新结果</span>{% endif %}</a>
     </li>
 </ul>
 
@@ -384,10 +384,38 @@
 
 {% elif tab == 'submissions' %}
 {# ===== 作品申请：我提交的新增 / 修改提案与审核状态 ===== #}
-{% if submissions %}
-<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
-    <p class="text-muted small mb-0">共 {{ submissions_total }} 条申请 · 第 {{ page }}/{{ total_pages }} 页</p>
+{% if request.query_params.get('submitted') == 'create' %}
+<div class="alert alert-success py-2">新增作品申请已提交，进入管理员审核队列；审核通过后会出现在这里并通知你查看结果。</div>
+{% elif request.query_params.get('submitted') == 'update' %}
+<div class="alert alert-success py-2">资料修改申请已提交，审核通过前原作品内容不受影响。</div>
+{% endif %}
+{% if request.query_params.get('withdraw') == 'ok' %}
+<div class="alert alert-info py-2">已撤回该条申请，你可以随时「修改重提」。</div>
+{% elif request.query_params.get('withdraw_err') %}
+<div class="alert alert-warning py-2">撤回失败：只有仍处于待审核状态的申请可以撤回（可能管理员刚处理过）。</div>
+{% endif %}
+{% if unread_results %}
+<div class="alert alert-info py-2">你有 {{ unread_results }} 条申请出了新的审核结果（已通过或已驳回），本次打开后不再重复提醒。</div>
+{% endif %}
+
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+    <div class="tag-filter">
+        <a class="tag-chip{% if not sub_status %} active{% endif %}" href="/me?tab=submissions">
+            全部<span class="tag-count">{{ sub_status_counts.get('all', 0) }}</span>
+        </a>
+        {% for st in sub_status_values %}
+        <a class="tag-chip{% if sub_status == st %} active{% endif %}"
+           href="/me?tab=submissions&sub_status={{ st }}">
+            {{ submission_status_labels.get(st, st) }}<span class="tag-count">{{ sub_status_counts.get(st, 0) }}</span>
+        </a>
+        {% endfor %}
+    </div>
     <a class="btn btn-primary btn-sm" href="/submit">新增作品申请</a>
+</div>
+
+{% if submissions %}
+<div class="mb-2">
+    <p class="text-muted small mb-0">共 {{ submissions_total }} 条申请 · 第 {{ page }}/{{ total_pages }} 页</p>
 </div>
 <div class="card table-card">
     <div class="table-responsive">
@@ -395,12 +423,12 @@
             <thead>
                 <tr>
                     <th>申请</th>
-                    <th>标题</th>
+                    <th>标题 / 目标</th>
                     <th>类型</th>
-                    <th>评分</th>
                     <th>状态</th>
-                    <th>提交时间</th>
+                    <th>时间</th>
                     <th>审核说明</th>
+                    <th>操作</th>
                 </tr>
             </thead>
             <tbody>
@@ -408,21 +436,47 @@
                 <tr>
                     <td><span class="badge bg-info text-dark">{{ submission_kind_labels.get(s.kind, s.kind) }}</span></td>
                     <td>
-                        {% if s.kind == 'update' %}
-                        <a class="fw-semibold" href="/contents/{{ s.content_id }}">{{ s.title }}</a>
-                        {% else %}
-                        <span class="fw-semibold">{{ s.title }}</span>
-                        {% endif %}
+                        <a class="fw-semibold" href="/submissions/{{ s.id }}">{{ s.title }}</a>
+                        <div class="small text-muted">
+                            {% if s.kind == 'update' %}
+                            {% set target = target_contents.get(s.content_id) %}
+                            {% if target %}
+                            修改目标：<a href="/contents/{{ target.id }}">{{ target.title }}</a>
+                            {% else %}
+                            <span class="text-danger">目标作品已删除</span>
+                            {% endif %}
+                            {% elif s.status == 'approved' and s.applied_content_id %}
+                            <a href="/contents/{{ s.applied_content_id }}">查看已通过的新作品 &rarr;</a>
+                            {% else %}
+                            编号 #{{ s.id }}
+                            {% endif %}
+                        </div>
                     </td>
                     <td><span class="badge detail-type-badge-sm">{{ type_labels.get(s.content_type, s.content_type) }}</span></td>
-                    <td>{% set _rd = rating_display(s.rating, s.rating_count) %}{% if _rd == '--' %}--{% elif _rd %}{{ _rd }}{% else %}—{% endif %}</td>
                     <td>
                         {% if s.status == 'pending' %}<span class="badge bg-warning text-dark">{{ submission_status_labels.get(s.status, s.status) }}</span>
                         {% elif s.status == 'approved' %}<span class="badge bg-success">{{ submission_status_labels.get(s.status, s.status) }}</span>
                         {% else %}<span class="badge bg-secondary">{{ submission_status_labels.get(s.status, s.status) }}</span>{% endif %}
                     </td>
-                    <td class="text-muted small">{{ s.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
+                    <td class="text-muted small">
+                        <div>提交 {{ s.created_at.strftime('%Y-%m-%d %H:%M') }}</div>
+                        {% if s.reviewed_at %}<div>审核 {{ s.reviewed_at.strftime('%Y-%m-%d %H:%M') }}</div>{% endif %}
+                    </td>
                     <td class="small text-muted">{{ s.review_note or '—' }}</td>
+                    <td class="small">
+                        <div class="d-flex flex-wrap gap-1 align-items-center">
+                            <a class="btn btn-outline-primary btn-sm" href="/submissions/{{ s.id }}">详情</a>
+                            {% if s.status == 'pending' %}
+                            <form method="post" action="/me/submissions/{{ s.id }}/withdraw" class="m-0"
+                                  data-confirm="确定撤回这条待审核申请吗？撤回后仍可基于原稿修改重提。" data-confirm-title="撤回申请">
+                                <button class="btn btn-outline-secondary btn-sm" type="submit">撤回</button>
+                            </form>
+                            {% elif s.status in ('rejected', 'withdrawn') %}
+                            <a class="btn btn-outline-secondary btn-sm"
+                               href="{% if s.kind == 'update' %}/contents/{{ s.content_id }}/edit?from_id={{ s.id }}{% else %}/submit?from_id={{ s.id }}{% endif %}">修改重提</a>
+                            {% endif %}
+                        </div>
+                    </td>
                 </tr>
                 {% endfor %}
             </tbody>
@@ -431,9 +485,11 @@
 </div>
 {% if total_pages > 1 %}
 <div class="mt-3">
-    {{ pager('/me?tab=submissions&', page, total_pages) }}
+    {{ pager('/me?tab=submissions&' ~ ('sub_status=' ~ (sub_status|urlencode) ~ '&' if sub_status else ''), page, total_pages) }}
 </div>
 {% endif %}
+{% elif sub_status %}
+<div class="detail-empty">当前「{{ submission_status_labels.get(sub_status, sub_status) }}」筛选下没有申请。<br><a class="small" href="/me?tab=submissions">查看全部申请</a></div>
 {% else %}
 <div class="detail-empty">
     还没有提交过作品申请。<br>

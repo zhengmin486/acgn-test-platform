@@ -25,6 +25,7 @@ from app import (
     content_admin_pages,
     cover_admin,
     crud,
+    db_migrate,
     ingest_api,
     legacy_redirects,
     media,
@@ -204,9 +205,10 @@ app.add_exception_handler(PermissionDenied, permission_denied_handler)
 # 未处理异常的兜底 500：页面与 API 分别给脱敏响应（handler 定义见上）。
 app.add_exception_handler(Exception, _server_error_handler)
 
-# 启动即初始化：建表（如无）并播种开发/测试数据；幂等，表已有数据时不覆盖。
-# 放在导入期执行，保证 uvicorn 与 TestClient 都拿到就绪的数据库；生产化后换 Alembic。
-crud.init_db(engine)
+# 启动即初始化：先走 Alembic 迁移（或 DB_AUTO_MIGRATE=false 时校验版本门禁），再做空表播种。
+# 放在导入期而非 lifespan：部分既有测试用 TestClient(app) 直接发请求（不触发 lifespan），
+# 依赖默认库在模块导入后已就绪。生产严格管控迁移时机可设 DB_AUTO_MIGRATE=false。
+db_migrate.bootstrap_startup(engine)
 
 # 启动即做一次上传目录巡检：清崩溃遗留的 .tmp-* 临时文件；目录总量超配置
 # 上限时先删可再生派生图、再删未被引用的文件（被 contents/users 引用的绝不动）。

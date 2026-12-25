@@ -87,6 +87,8 @@ _KEEP_TABLES: frozenset[str] = frozenset(
         "test_batches",
         # 受控词表：标签是识别词条用的基础词，不是真实内容。
         "tags",
+        # Alembic 版本记录：不是业务数据，本地清空内容时保留版本，避免下次启动误判。
+        "alembic_version",
     }
 )
 

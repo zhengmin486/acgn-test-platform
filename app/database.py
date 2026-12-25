@@ -13,7 +13,7 @@ from app.config import settings
 
 
 class Base(DeclarativeBase):
-    """声明式基类；后续由 Alembic 接管迁移。"""
+    """声明式基类；结构变更自 0002 起由 Alembic 迁移脚本管理。"""
 
 
 def build_engine(url: str, *, busy_timeout: float | None = None) -> Engine:

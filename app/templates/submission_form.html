@@ -4,13 +4,35 @@
 <div class="d-flex flex-wrap justify-content-between align-items-end gap-2 mb-3">
     <div>
         <h1 class="h3 mb-1 section-heading">{{ '申请修改资料' if mode == 'update' else '申请新增作品' }}</h1>
-        <p class="text-muted small mb-0">提交后进入审核队列，管理员通过后才会写入内容库。</p>
+        <p class="text-muted small mb-0">提交后进入审核队列，管理员通过后才会写入内容库；只应用你实际改动的字段，不会覆盖别人同时维护的其他资料。</p>
     </div>
     <a class="btn btn-outline-secondary btn-sm" href="/me?tab=submissions">&larr; 我的作品申请</a>
 </div>
 
 {% if error %}
 <div class="alert alert-danger py-2">{{ error }}</div>
+{% endif %}
+
+{% if source_submission %}
+<div class="alert alert-warning py-2 mb-3">
+    正在基于第 <a href="/submissions/{{ source_submission.id }}">#{{ source_submission.id }}</a> 号申请重新编辑。
+    提交后会生成一条<strong>新的</strong>申请，原申请记录仍保留备查。
+    {% if source_submission.review_note %}
+    <div class="small mt-1">上次审核说明：{{ source_submission.review_note }}</div>
+    {% endif %}
+</div>
+{% endif %}
+
+{% if my_pending %}
+<div class="alert alert-info py-2 mb-3">
+    <div class="small fw-semibold">你在本作品上已有 {{ my_pending|length }} 条待审核申请：</div>
+    <div class="small">
+        {% for p in my_pending %}
+        <a href="/submissions/{{ p.id }}" class="me-3">#{{ p.id }}（{{ p.created_at.strftime('%m-%d %H:%M') }} 提交）</a>
+        {% endfor %}
+    </div>
+    <div class="small text-muted mt-1">如果还想补充新改动，可直接提交新申请（同一目标有多条待审时会提醒管理员）；不再需要旧申请可在详情页撤回。</div>
+</div>
 {% endif %}
 
 {% if mode == 'update' and content %}
@@ -22,7 +44,7 @@
 
 <div class="card app-card">
     <div class="card-body">
-        <form method="post"
+        <form method="post" enctype="multipart/form-data"
               action="{% if mode == 'update' %}/contents/{{ content_id }}/edit{% else %}/submit{% endif %}">
             <div class="mb-3">
                 <label class="form-label" for="sub-title">标题</label>
@@ -37,55 +59,125 @@
                         <option value="{{ code }}"{% if values.get('type') == code %} selected{% endif %}>{{ label }}</option>
                         {% endfor %}
                     </select>
+                    {% if mode == 'update' and content %}
+                    <div class="form-text">当前类型：{{ type_labels.get(content.type, content.type) }}；修改类型时请一并检查媒介是否匹配。</div>
+                    {% endif %}
                 </div>
                 <div class="col-sm-6">
                     <label class="form-label" for="sub-year">年份</label>
                     <input class="form-control" id="sub-year" name="year" type="number"
                            min="1900" max="2100" value="{{ values.get('year', '') }}"
-                           placeholder="{% if mode == 'update' %}留空则不修改{% else %}如 2024{% endif %}">
+                           placeholder="{% if mode == 'update' %}当前：{{ content.year or '未填' }}（留空不改）{% else %}如 2024{% endif %}">
+                    {% if mode == 'update' %}
+                    <div class="form-check mt-1">
+                        <input class="form-check-input" type="checkbox" name="clear_year" value="1" id="clear-year"{% if values.get('clear_year') %} checked{% endif %}>
+                        <label class="form-check-label small text-muted" for="clear-year">清空为未指定（留空输入框并勾选）</label>
+                    </div>
+                    {% endif %}
                 </div>
             </div>
             <div class="row g-3 mt-0">
                 <div class="col-sm-4">
                     <label class="form-label" for="sub-media">媒介</label>
                     <select class="form-select" id="sub-media" name="media">
-                        <option value="">{% if mode == 'update' %}不修改{% else %}未指定{% endif %}</option>
+                        <option value="">{% if mode == 'update' %}不修改（当前：{{ content.media or '未填' }}）{% else %}未指定{% endif %}</option>
                         {% for choice in media_choices %}
                         <option value="{{ choice }}"{% if values.get('media') == choice %} selected{% endif %}>{{ choice }}</option>
                         {% endfor %}
                     </select>
+                    {% if mode == 'update' %}
+                    <div class="form-check mt-1">
+                        <input class="form-check-input" type="checkbox" name="clear_media" value="1" id="clear-media"{% if values.get('clear_media') %} checked{% endif %}>
+                        <label class="form-check-label small text-muted" for="clear-media">清空为未指定</label>
+                    </div>
+                    {% endif %}
                 </div>
                 <div class="col-sm-4">
                     <label class="form-label" for="sub-episodes">话数</label>
                     <input class="form-control" id="sub-episodes" name="episodes" type="number"
                            min="1" max="10000" value="{{ values.get('episodes', '') }}"
-                           placeholder="{% if mode == 'update' %}留空则不修改{% else %}如 12{% endif %}">
+                           placeholder="{% if mode == 'update' %}当前：{{ content.episodes or '未填' }}（留空不改）{% else %}如 12{% endif %}">
+                    {% if mode == 'update' %}
+                    <div class="form-check mt-1">
+                        <input class="form-check-input" type="checkbox" name="clear_episodes" value="1" id="clear-episodes"{% if values.get('clear_episodes') %} checked{% endif %}>
+                        <label class="form-check-label small text-muted" for="clear-episodes">清空为未指定</label>
+                    </div>
+                    {% endif %}
                 </div>
                 <div class="col-sm-4">
                     <label class="form-label" for="sub-source-material">原作载体</label>
                     <select class="form-select" id="sub-source-material" name="source_material">
-                        <option value="">{% if mode == 'update' %}不修改{% else %}未指定{% endif %}</option>
+                        <option value="">{% if mode == 'update' %}不修改（当前：{{ content.source_material or '未填' }}）{% else %}未指定{% endif %}</option>
                         {% for choice in source_material_choices %}
                         <option value="{{ choice }}"{% if values.get('source_material') == choice %} selected{% endif %}>{{ choice }}</option>
                         {% endfor %}
                     </select>
+                    {% if mode == 'update' %}
+                    <div class="form-check mt-1">
+                        <input class="form-check-input" type="checkbox" name="clear_source_material" value="1" id="clear-source-material"{% if values.get('clear_source_material') %} checked{% endif %}>
+                        <label class="form-check-label small text-muted" for="clear-source-material">清空为未指定</label>
+                    </div>
+                    {% endif %}
                 </div>
             </div>
             {% if mode == 'update' %}
-            <p class="form-text mb-0 mt-2">年份 / 媒介 / 话数 / 原作载体留空即保持原值，只有填了才会被修改。</p>
+            <p class="form-text mb-0 mt-2">客观字段保持「不修改 / 留空」即不动原值；想把某项从错误值改为「未指定」，请留空输入框并勾选对应的「清空为未指定」。</p>
             {% endif %}
             <p class="form-text mb-0 mt-2">本流程不收集评分：作品评分由外部数据源（Bangumi 等）同步，审核通过后也不会改动原作品的评分。</p>
+
             <div class="mb-3 mt-3">
                 <label class="form-label" for="sub-summary">简介</label>
                 <textarea class="form-control" id="sub-summary" name="summary" rows="5"
                           maxlength="2000" required
                           placeholder="作品简介">{{ values.get('summary', '') }}</textarea>
             </div>
-            <div class="d-flex flex-wrap align-items-center gap-2">
+
+            <hr class="my-4">
+            <h2 class="h6 fw-bold mb-3">补充依据与周边资料（选填，建议附上来源方便审核）</h2>
+
+            <div class="row g-3 mb-3">
+                <div class="col-md-6">
+                    <label class="form-label" for="sub-reason">{{ '修改理由' if mode == 'update' else '补充说明' }}</label>
+                    <textarea class="form-control" id="sub-reason" name="reason" rows="2"
+                              maxlength="{{ max_reason }}"
+                              placeholder="例如：修正集数标注错误 / 更换更准确的译名">{{ values.get('reason', '') }}</textarea>
+                </div>
+                <div class="col-md-6">
+                    <label class="form-label" for="sub-source-url">参考来源链接</label>
+                    <input class="form-control" id="sub-source-url" type="url" name="source_url"
+                           maxlength="500" value="{{ values.get('source_url', '') }}"
+                           placeholder="https://bgm.tv/subject/... 或官方网站 / 公告链接">
+                    <div class="form-text">支持 Bangumi 条目链接；审核通过后管理员可一键据此绑定 Bangumi 资料。</div>
+                </div>
+            </div>
+
+            <div class="row g-3 mb-3">
+                <div class="col-md-6">
+                    <label class="form-label" for="sub-tags">标签建议</label>
+                    <input class="form-control" id="sub-tags" type="text" name="tags"
+                           maxlength="{{ max_tag_input }}" value="{{ values.get('tags', '') }}"
+                           placeholder="如：科幻, 机战, 原创（最多 {{ tag_max_count }} 个）">
+                    <div class="form-text">用逗号、顿号或空格分隔；通过后默认与现有标签合并，管理员也可选择整体替换。</div>
+                </div>
+                <div class="col-md-6">
+                    <label class="form-label" for="sub-cover">提案封面</label>
+                    {% if mode == 'update' and content and content.image_url %}
+                    <div class="mb-2">
+                        <img src="{{ thumb_src(content.image_url) }}" alt="当前封面" width="64" class="rounded border d-block">
+                        <span class="form-text">上图为当前封面；上传新图才会在通过后替换。</span>
+                    </div>
+                    {% endif %}
+                    <input class="form-control" id="sub-cover" type="file" name="cover"
+                           accept="image/jpeg,image/png,image/webp,image/gif">
+                    <div class="form-text">JPEG / PNG / WebP / GIF，不超过 {{ cover_max_mb }} MB；{% if values.get('cover_failed') %}<span class="text-danger">刚才选的图片未通过校验或表单报错，需重新选择。</span>{% else %}审核通过后才会替换封面。{% endif %}</div>
+                </div>
+            </div>
+
+            <div class="d-flex flex-wrap align-items-center gap-2 mt-4">
                 <button class="btn btn-primary" type="submit">提交审核</button>
                 <a class="btn btn-outline-secondary"
                    href="{% if mode == 'update' %}/contents/{{ content_id }}{% else %}/contents{% endif %}">取消</a>
-                <span class="form-text mb-0">提交后不可修改，等待管理员审核。</span>
+                <span class="form-text mb-0">待审核期间可在「我的作品申请」撤回；被驳回后也能基于原稿改完再交。</span>
             </div>
         </form>
     </div>

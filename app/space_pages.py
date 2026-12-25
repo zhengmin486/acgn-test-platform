@@ -74,6 +74,7 @@ def space_page(
     tab: str = Query(default="favorites", max_length=20),
     content_type: str | None = Query(default=None, alias="type", max_length=20),
     status: str | None = Query(default=None, max_length=20),
+    sub_status: str | None = Query(default=None, max_length=20),
     page: int = Query(default=1, ge=1),
 ):
     """个人空间：用户信息 + 简介编辑 + 收藏 / 浏览记录 / 作品申请（Tab 切换 + 分页）。
@@ -97,10 +98,17 @@ def space_page(
         if status not in STATUS_FILTER_VALUES:
             status = None
 
+    if sub_status not in crud.SUBMISSION_STATUSES:
+        sub_status = None
+
     favorites_total, favorites = (0, [])
     history_total, history = (0, [])
     articles_total, article_favorites = (0, [])
     submissions_total, submissions = (0, [])
+    target_contents: dict = {}
+    sub_status_counts: dict = {}
+    unread_results = 0
+    submissions_unread = crud.count_unread_reviewed_submissions(db, account.id)
     if tab == "favorites":
         favorites_total, favorites = crud.list_favorites(
             db,
@@ -128,7 +136,37 @@ def space_page(
         content_type = None
         status = None
         submissions_total, submissions = crud.list_content_submissions(
-            db, user_id=account.id, page=page, page_size=SPACE_PAGE_SIZE
+            db,
+            user_id=account.id,
+            status=sub_status,
+            page=page,
+            page_size=SPACE_PAGE_SIZE,
+        )
+        unread_results = submissions_unread
+        # 只把本页实际展示出来的已审结行标为已读：筛选「待审核」时不会把没看到的驳回单清掉。
+        crud.mark_reviewed_submissions_read(
+            db, account.id, [s.id for s in submissions]
+        )
+        submissions_unread = crud.count_unread_reviewed_submissions(db, account.id)
+        target_contents = {
+            item.id: item
+            for item in crud.get_contents_by_ids(
+                db,
+                [
+                    s.content_id
+                    for s in submissions
+                    if s.kind == crud.SUBMISSION_KIND_UPDATE and s.content_id is not None
+                ],
+            )
+        }
+        sub_status_counts = {
+            st: crud.count_content_submissions(
+                db, user_id=account.id, status=st
+            )
+            for st in crud.SUBMISSION_STATUSES
+        }
+        sub_status_counts["all"] = crud.count_content_submissions(
+            db, user_id=account.id
         )
 
     if tab == "favorites":
@@ -182,6 +220,12 @@ def space_page(
             ),
             "submission_status_labels": crud.SUBMISSION_STATUS_LABELS,
             "submission_kind_labels": crud.SUBMISSION_KIND_LABELS,
+            "sub_status": sub_status,
+            "sub_status_counts": sub_status_counts,
+            "sub_status_values": crud.SUBMISSION_STATUSES,
+            "target_contents": target_contents,
+            "unread_results": unread_results,
+            "submissions_unread": submissions_unread,
         },
     )
 
