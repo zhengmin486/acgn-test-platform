@@ -8,9 +8,9 @@ Designed as a zero-coupling, drop-in FastAPI router with:
 - Per-user sliding-window rate limit
 - Optional client_request_id idempotency key (prevents double-submit)
 
-Because this module was authored without reading existing app/main.py or
-app/models.py internals, wire it into the host app via ``create_comments_router``.
-See ``docs/comments_mvp.md`` for integration steps.
+Host integration helpers (``comment_actor_from_request`` and
+``optional_comment_actor_from_request``) adapt ``request.state.current_user``
+populated by ``app.auth.load_current_user``.
 """
 
 from __future__ import annotations
@@ -21,9 +21,10 @@ import time
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Callable, Deque, Dict, List, Literal, Optional, Protocol
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 
 TargetType = Literal["content", "article"]
@@ -40,6 +41,35 @@ class CommentActor:
     user_id: int
     username: str
     is_admin: bool = False
+
+
+def _map_current_user(user: object) -> CommentActor:
+    return CommentActor(
+        user_id=int(getattr(user, "id")),
+        username=str(getattr(user, "username")),
+        is_admin=bool(getattr(user, "is_staff", False)),
+    )
+
+
+def optional_comment_actor_from_request(request: Request) -> Optional[CommentActor]:
+    """Read ``CurrentUser | None`` populated by app-level ``load_current_user``."""
+
+    user = getattr(request.state, "current_user", None)
+    if user is None:
+        return None
+    return _map_current_user(user)
+
+
+def comment_actor_from_request(request: Request) -> CommentActor:
+    """Require an authenticated user from ``request.state.current_user``."""
+
+    actor = optional_comment_actor_from_request(request)
+    if actor is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="login_required",
+        )
+    return actor
 
 
 @dataclass(frozen=True)
@@ -143,6 +173,8 @@ class SQLiteCommentStore:
     """Thread-safe SQLite store used by tests and standalone MVP deployments."""
 
     def __init__(self, db_path: str = ":memory:") -> None:
+        if db_path != ":memory:":
+            Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
         self._conn = sqlite3.connect(db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
@@ -369,7 +401,8 @@ def _serialize(record: CommentRecord, replies: Optional[List[CommentOut]] = None
 def create_comments_router(
     *,
     store: CommentStore,
-    get_current_user: Callable[[], CommentActor],
+    get_current_user: Callable[..., CommentActor],
+    get_optional_user: Optional[Callable[..., Optional[CommentActor]]] = None,
     is_enabled: Callable[[], bool] = lambda: False,
     require_moderation: bool = False,
     rate_limiter: Optional[SlidingWindowRateLimiter] = None,
@@ -383,6 +416,11 @@ def create_comments_router(
 
     router = APIRouter(prefix=prefix, tags=["comments"])
     limiter = rate_limiter or SlidingWindowRateLimiter()
+
+    def _default_optional_user() -> Optional[CommentActor]:
+        return None
+
+    optional_user_dep = get_optional_user if get_optional_user is not None else _default_optional_user
 
     def _ensure_enabled() -> None:
         if not is_enabled():
@@ -398,6 +436,7 @@ def create_comments_router(
         limit: int = Query(20, ge=1, le=50),
         offset: int = Query(0, ge=0),
         include_hidden: bool = Query(False),
+        actor: Optional[CommentActor] = Depends(optional_user_dep),
     ) -> CommentListResponse:
         if not is_enabled():
             return CommentListResponse(
@@ -409,13 +448,7 @@ def create_comments_router(
                 items=[],
             )
         # Non-admin callers never see hidden/pending items via query param.
-        allow_hidden = False
-        if include_hidden:
-            try:
-                actor = get_current_user()
-                allow_hidden = actor.is_admin
-            except HTTPException:
-                allow_hidden = False
+        allow_hidden = bool(include_hidden and actor is not None and actor.is_admin)
 
         total, roots = store.list_roots(
             target_type=target_type,
