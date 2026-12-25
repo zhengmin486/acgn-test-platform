@@ -22,6 +22,7 @@ from app import (
     auth,
     business_pages,
     cases,
+    comments,
     content_admin_pages,
     cover_admin,
     crud,
@@ -171,6 +172,20 @@ app.include_router(content_admin_pages.router, dependencies=[Depends(require_adm
 # 站点设置页面（内容平台 → 站点设置，/admin/*）：仅管理员可访问；
 # 角色管理在路由内再叠一层 require_owner_page（仅站长）。
 app.include_router(site_admin_pages.router, dependencies=[Depends(require_admin_page)])
+# 两层 UGC 评论区 MVP（默认关闭，fail-closed）：复用全局 load_current_user 写入的
+# request.state.current_user。在 app/config.py 配置 ugc_comments_enabled = True 后开启。
+_comment_store = comments.SQLiteCommentStore(
+    str(BASE_DIR.parent / "data" / "comments.db")
+)
+app.include_router(
+    comments.create_comments_router(
+        store=_comment_store,
+        get_current_user=comments.comment_actor_from_request,
+        get_optional_user=comments.optional_comment_actor_from_request,
+        is_enabled=lambda: bool(getattr(settings, "ugc_comments_enabled", False)),
+        require_moderation=True,
+    )
+)
 # 旧地址兼容：/admin/data* 与 /schedule/runs 跳转到新地址。
 # 放在最后，避免 catch-all 抢在真实路由之前匹配。
 app.include_router(legacy_redirects.router)
