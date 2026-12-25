@@ -14,7 +14,7 @@ from fastapi import APIRouter, BackgroundTasks, Form, HTTPException, Query, Requ
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from urllib.parse import quote, urlencode
 
-from app import article_body, bangumi_meta, crud, home_posters, media, persona
+from app import article_body, bangumi_meta, crud, home_posters, media, persona, ugc
 from app.auth import LoginRequired, safe_next_url
 from app.config import settings
 from app.database import SessionLocal
@@ -904,7 +904,8 @@ def content_detail(
     favorited = False
     content_status = None
     if current_user is not None:
-        crud.record_content_view(db, current_user.id, content_id)
+        if not current_user.pause_view_history:
+            crud.record_content_view(db, current_user.id, content_id)
         favorited = crud.is_favorite(db, current_user.id, content_id)
         content_status = crud.get_content_status(db, current_user.id, content_id)
     # 封面与制作信息交给后台任务补：请求路径只读库，不跟外部接口赛跑。
@@ -973,11 +974,32 @@ def content_detail(
     )
     staff_shown, staff_extra = split_staff_credits(staff_credits)
 
+    # 社区评价与讨论区上下文：短评/长评列表、我的评价、站内评分聚合、作品讨论楼层
+    viewer_user = crud.get_user(db, current_user.id) if current_user is not None else None
+
+    def _query_int(name: str, default: int = 1) -> int:
+        try:
+            return max(1, int(request.query_params.get(name, default)))
+        except (TypeError, ValueError):
+            return default
+
+    ugc_ctx = ugc.build_content_ugc_context(
+        db,
+        content_id,
+        viewer_user,
+        ugc_kind=request.query_params.get("ugc_kind", "short"),
+        ugc_sort=request.query_params.get("ugc_sort", "hot"),
+        ugc_page=_query_int("ugc_page"),
+        comment_page=_query_int("comment_page"),
+    )
+
     return templates.TemplateResponse(
         request=request,
         name="detail.html",
         context={
             "content": item,
+            "viewer_id": current_user.id if current_user is not None else None,
+            **ugc_ctx,
             "type_label": CONTENT_TYPE_LABELS.get(item.type, item.type),
             "related_contents": [row for row, _reason in related_pairs],
             # 推荐理由（真实数据：同原作 / 同导演 / 同制作公司 / 同题材）
@@ -1324,6 +1346,22 @@ def article_detail_page(
         if current_user is not None
         else False
     )
+    viewer_user = crud.get_user(db, current_user.id) if current_user is not None else None
+    try:
+        comment_page = max(1, int(request.query_params.get("comment_page", 1)))
+    except (TypeError, ValueError):
+        comment_page = 1
+    ugc_ctx = ugc.build_comments_context(
+        db,
+        "article",
+        article_id,
+        viewer_user,
+        page=comment_page,
+        page_size=20,
+        page_base=f"/articles/{article_id}?",
+        title="资讯讨论",
+        anchor="comments",
+    )
 
     return templates.TemplateResponse(
         request=request,
@@ -1332,6 +1370,8 @@ def article_detail_page(
             "article": article,
             "lead": lead,
             "is_article_favorited": is_article_favorited,
+            "viewer_id": current_user.id if current_user is not None else None,
+            **ugc_ctx,
             # 正文块：文本段 / 标题 / 列表 / 引用 / 表格 / 图片 / 媒体
             "body_blocks": blocks,
             "hero_image": hero_image,

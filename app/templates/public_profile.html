@@ -1,0 +1,172 @@
+{% extends "base_content.html" %}
+{# 公开个人主页 /users/<username>：只使用白名单 profile 字典与公开数据。
+   性别 / 生日 / 所在地 / 邮箱 / 手机 / 浏览记录在路由层就没进上下文，模板无从泄露。 #}
+{% from "_pager.html" import pager %}
+{% block title %}{{ profile.username }} 的主页{% endblock %}
+
+{% block content %}
+{% set profile_base = '/users/' ~ (profile.username | urlencode) %}
+{% set profile_page_url = request.url.path ~ ('?' ~ request.url.query if request.url.query else '') %}
+{% set review_next_url = profile_page_url %}
+
+{% if is_self %}
+<div class="alert alert-info py-2 small d-flex flex-wrap justify-content-between align-items-center gap-2">
+    <span>这是你对外公开的主页（本人预览视角）{% if not profile_is_public %}；当前已关闭公开访问，别人访问会看到 404{% endif %}。</span>
+    <span class="d-flex flex-wrap gap-2">
+        <a class="btn btn-outline-secondary btn-sm" href="/me">返回我的个人空间</a>
+        <a class="btn btn-outline-secondary btn-sm" href="/settings/privacy">调整公开与隐私</a>
+    </span>
+</div>
+{% endif %}
+
+<div class="card app-card mb-3">
+    <div class="card-body p-3 p-md-4">
+        <div class="space-identity">
+            {% if profile.avatar_url %}
+            <img class="space-avatar space-avatar-img" src="{{ profile.avatar_url }}"
+                 alt="{{ profile.username }} 的头像" width="64" height="64" decoding="async">
+            {% else %}
+            <span class="space-avatar" aria-hidden="true">{{ profile.username[:1] | upper }}</span>
+            {% endif %}
+            <div class="space-identity-main">
+                <div class="space-identity-name">
+                    <span class="h5 mb-0">{{ profile.username }}</span>
+                    {% if profile.is_staff %}<span class="badge bg-primary">{{ profile.role_label }}</span>{% endif %}
+                </div>
+                <div class="space-identity-meta">
+                    <span>加入于 {{ profile.created_at.strftime('%Y-%m') }}</span>
+                    <span>公开收藏 {{ public_fav_count }}</span>
+                    <span>公开评价 {{ public_reviews_count }}</span>
+                </div>
+                {% if show_bio_public and public_bio %}
+                <p class="space-identity-bio small mb-0 mt-2">{{ public_bio }}</p>
+                {% elif show_bio_public %}
+                <p class="text-muted small mb-0 mt-2">这个人很神秘，还没有写简介。</p>
+                {% endif %}
+            </div>
+            <div class="space-identity-actions">
+                {% if is_self %}
+                <a class="btn btn-outline-primary btn-sm" href="/me">我的个人空间</a>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+</div>
+
+{% if show_reviews_public or show_collections_public %}
+<ul class="nav space-tabs mb-3">
+    <li class="nav-item">
+        <a class="nav-link space-tab{% if profile_tab == 'overview' %} active{% endif %}"
+           href="{{ profile_base }}">概览</a>
+    </li>
+    {% if show_reviews_public %}
+    <li class="nav-item">
+        <a class="nav-link space-tab{% if profile_tab == 'reviews' %} active{% endif %}"
+           href="{{ profile_base }}?tab=reviews">评价（{{ public_reviews_count }}）</a>
+    </li>
+    {% endif %}
+    {% if show_collections_public %}
+    <li class="nav-item">
+        <a class="nav-link space-tab{% if profile_tab == 'collections' %} active{% endif %}"
+           href="{{ profile_base }}?tab=collections">收藏（{{ public_fav_count }}）</a>
+    </li>
+    {% endif %}
+</ul>
+{% endif %}
+
+{% if profile_tab == 'overview' %}
+    {% if show_reviews_public and overview_reviews %}
+    <section class="mb-4">
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+            <h2 class="h5 mb-0">最新评价</h2>
+            {% if public_reviews_count > overview_reviews|length %}
+            <a class="small" href="{{ profile_base }}?tab=reviews">查看全部 {{ public_reviews_count }} 条 &rarr;</a>
+            {% endif %}
+        </div>
+        {% for row in overview_reviews %}
+        {% include "_review_item.html" %}
+        {% endfor %}
+    </section>
+    {% endif %}
+
+    {% if show_collections_public and overview_favorites %}
+    <section class="mb-4">
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+            <h2 class="h5 mb-0">最近收藏</h2>
+            {% if public_fav_count > overview_favorites|length %}
+            <a class="small" href="{{ profile_base }}?tab=collections">查看全部 {{ public_fav_count }} 部 &rarr;</a>
+            {% endif %}
+        </div>
+        <div class="works-grid">
+            {% for item in overview_favorites %}
+            <a class="work-card" href="/contents/{{ item.id }}" title="{{ item.title }}">
+                <span class="work-cover-box">
+                    <span class="work-cover" aria-hidden="true">{{ item.title[:1] }}</span>
+                    {% if item.image_url %}
+                    <img class="work-cover" src="{{ thumb_src(item.image_url) }}" alt="{{ item.title }}封面" loading="lazy" width="400" height="600" decoding="async" onerror="this.style.display='none'">
+                    {% endif %}
+                    {% if item.type %}
+                    <span class="work-badges"><span class="work-type" data-type="{{ item.type }}">{{ type_labels.get(item.type, item.type) }}</span></span>
+                    {% endif %}
+                </span>
+                <span class="work-card-body">
+                    <span class="work-card-title">{{ item.title }}</span>
+                    <span class="work-card-meta">
+                        {% set st = fav_status_map.get(item.id) %}
+                        {% if st %}<span class="badge {{ 'bg-success' if st == 'seen' else ('bg-secondary' if st == 'unseen' else 'bg-warning text-dark') }}">{{ status_labels.get(st, st) }}</span>{% endif %}
+                    </span>
+                </span>
+            </a>
+            {% endfor %}
+        </div>
+    </section>
+    {% endif %}
+
+    {% if not show_reviews_public and not show_collections_public %}
+    <div class="detail-empty">对方未公开收藏与评价。</div>
+    {% elif not overview_reviews and not overview_favorites %}
+    <div class="detail-empty">还没有公开的评价或收藏。</div>
+    {% endif %}
+
+{% elif profile_tab == 'reviews' %}
+    {% if reviews_list %}
+    <p class="text-muted small mb-2">共 {{ reviews_total }} 条公开评价 · 第 {{ page }}/{{ total_pages }} 页</p>
+    {% for row in reviews_list %}
+    {% include "_review_item.html" %}
+    {% endfor %}
+    {{ pager(profile_base ~ '?tab=reviews&', page, total_pages) }}
+    {% else %}
+    <div class="detail-empty">还没有公开评价。</div>
+    {% endif %}
+
+{% elif profile_tab == 'collections' %}
+    {% if collections_list %}
+    <p class="text-muted small mb-2">共 {{ collections_total }} 部收藏 · 第 {{ page }}/{{ total_pages }} 页</p>
+    <div class="works-grid">
+        {% for item in collections_list %}
+        <a class="work-card" href="/contents/{{ item.id }}" title="{{ item.title }}">
+            <span class="work-cover-box">
+                <span class="work-cover" aria-hidden="true">{{ item.title[:1] }}</span>
+                {% if item.image_url %}
+                <img class="work-cover" src="{{ thumb_src(item.image_url) }}" alt="{{ item.title }}封面" loading="lazy" width="400" height="600" decoding="async" onerror="this.style.display='none'">
+                {% endif %}
+                {% if item.type %}
+                <span class="work-badges"><span class="work-type" data-type="{{ item.type }}">{{ type_labels.get(item.type, item.type) }}</span></span>
+                {% endif %}
+            </span>
+            <span class="work-card-body">
+                <span class="work-card-title">{{ item.title }}</span>
+                <span class="work-card-meta">
+                    {% set st = fav_status_map.get(item.id) %}
+                    {% if st %}<span class="badge {{ 'bg-success' if st == 'seen' else ('bg-secondary' if st == 'unseen' else 'bg-warning text-dark') }}">{{ status_labels.get(st, st) }}</span>{% endif %}
+                </span>
+            </span>
+        </a>
+        {% endfor %}
+    </div>
+    {{ pager(profile_base ~ '?tab=collections&', page, total_pages) }}
+    {% else %}
+    <div class="detail-empty">还没有公开收藏。</div>
+    {% endif %}
+{% endif %}
+{% endblock %}

@@ -1,4 +1,4 @@
-"""账号设置页路由：个人资料（/settings/profile）+ 账号与安全（/settings/security）。
+"""账号设置页路由：个人资料（/settings/profile）+ 账号与安全（/settings/security）+ 公开与隐私（/settings/privacy）。
 
 为什么单独成页，而不塞进个人空间（/me）：
 - 个人空间回答「我收藏了什么、看了什么」，是可浏览的内容页；资料与绑定属于
@@ -53,6 +53,10 @@ PROFILE_MESSAGES: dict[str, tuple[str, str]] = {
         "danger",
         "保存失败：请检查生日（不能晚于今天、不能早于 1900 年）与所在地长度。",
     ),
+}
+
+PRIVACY_MESSAGES: dict[str, tuple[str, str]] = {
+    "saved": ("success", "公开与隐私设置已保存。"),
 }
 
 SECURITY_MESSAGES: dict[str, tuple[str, str]] = {
@@ -204,6 +208,47 @@ def profile_page(request: Request, db: DbSession):
     """个人资料：只读展示 + 表单编辑（性别 / 生日 / 所在地 / 简介）。"""
     account = _current_account(request, db)
     return _render_profile(request, db, account)
+
+
+@router.get("/settings/privacy", response_class=HTMLResponse)
+def privacy_page(request: Request, db: DbSession):
+    """公开与隐私：控制 /users/<username> 公开主页的总开关与三个分项开关。"""
+    account = _current_account(request, db)
+    return templates.TemplateResponse(
+        request=request,
+        name="settings_privacy.html",
+        context={
+            "account": account,
+            "active_tab": "privacy",
+            "flash": _flash(PRIVACY_MESSAGES, request.query_params.get("msg")),
+        },
+    )
+
+
+def _truthy_form(value: str) -> bool:
+    return (value or "").strip().lower() in ("1", "true", "on", "yes")
+
+
+@router.post("/settings/privacy")
+def update_privacy(
+    request: Request,
+    db: DbSession,
+    profile_public: str = Form(default=""),
+    show_bio_public: str = Form(default=""),
+    show_collections_public: str = Form(default=""),
+    show_reviews_public: str = Form(default=""),
+):
+    """保存公开主页隐私开关：四个复选框一起落库，未勾选即关闭。"""
+    account = _current_account(request, db)
+    crud.update_user_privacy(
+        db,
+        account,
+        profile_public=_truthy_form(profile_public),
+        show_bio_public=_truthy_form(show_bio_public),
+        show_collections_public=_truthy_form(show_collections_public),
+        show_reviews_public=_truthy_form(show_reviews_public),
+    )
+    return RedirectResponse("/settings/privacy?msg=saved", status_code=303)
 
 
 @router.post("/settings/profile")

@@ -1,0 +1,158 @@
+{# 作品详情页 · 社区评价与讨论区（由 _content_ugc.html 独立成块，避免 detail.html 继续膨胀）。
+   依赖上下文：content、current_user、viewer_id、is_staff_viewer、status_labels 与
+   app.ugc.build_content_ugc_context 注入的 ugc_* / comment_* 字段。 #}
+{% from "_pager.html" import pager %}
+{% set review_next_url = request.url.path ~ ('?' ~ request.url.query if request.url.query else '') ~ '#reviews' %}
+
+<section class="detail-block ugc-reviews" id="reviews">
+    <div class="d-flex flex-wrap justify-content-between align-items-end gap-2 mb-2">
+        <div>
+            <h2 class="detail-block-title mb-1">社区评价</h2>
+            <p class="text-muted small mb-0">
+                {% if content.ugc_score_count and content.ugc_score %}
+                站内评分 <strong>{{ '%.1f' | format(content.ugc_score) }}</strong>（{{ content.ugc_score_count }} 人打分，10 分制）
+                {% else %}
+                暂无站内评分
+                {% endif %}
+                <span class="ms-1">· 与 Bangumi 外部评分分开统计</span>
+            </p>
+        </div>
+        <div class="tag-filter">
+            <a class="ugc-chip{% if ugc_kind == 'short' %} active{% endif %}"
+               href="/contents/{{ content.id }}?ugc_kind=short&amp;ugc_sort={{ ugc_sort }}#reviews">
+                短评<span class="tag-count">{{ ugc_short_count }}</span>
+            </a>
+            <a class="ugc-chip{% if ugc_kind == 'long' %} active{% endif %}"
+               href="/contents/{{ content.id }}?ugc_kind=long&amp;ugc_sort={{ ugc_sort }}#reviews">
+                长评<span class="tag-count">{{ ugc_long_count }}</span>
+            </a>
+        </div>
+    </div>
+
+    {% if request.query_params.get('review_created') %}
+    <div class="alert alert-success py-2 small">评价已发布。</div>
+    {% elif request.query_params.get('review_updated') %}
+    <div class="alert alert-success py-2 small">评价已更新。</div>
+    {% elif request.query_params.get('review_pending') %}
+    <div class="alert alert-warning py-2 small">评价已提交，审核通过后对外公开；你可以在下方「我的评价」看到审核状态。</div>
+    {% elif request.query_params.get('review_deleted') %}
+    <div class="alert alert-info py-2 small">评价已删除，站内评分已重新计算。</div>
+    {% endif %}
+    {% if request.query_params.get('review_err') %}
+    <div class="alert alert-warning py-2 small">提交失败：{{ request.query_params.get('review_err') }}</div>
+    {% endif %}
+
+    {% if ugc_enabled %}
+        {% if current_user %}
+            {% if viewer_is_muted %}
+            <div class="alert alert-warning py-2 small">{{ viewer_is_muted }}，暂时无法发表评价。</div>
+            {% else %}
+            {% set my_short = ugc_my_short %}
+            {% set my_long = ugc_my_long %}
+            <div class="row g-3 mb-3">
+                <div class="col-12 col-lg-6">
+                    <div class="card app-card h-100">
+                        <div class="card-body p-3">
+                            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+                                <span class="fw-semibold small">写短评 / 打分</span>
+                                {% if my_short %}
+                                <span class="badge {{ 'bg-success' if my_short.moderation_status == 'published' else ('bg-warning text-dark' if my_short.moderation_status == 'pending' else 'bg-secondary') }}">
+                                    我的短评：{{ ugc_mod_labels.get(my_short.moderation_status, my_short.moderation_status) }}
+                                </span>
+                                {% endif %}
+                            </div>
+                            {% if my_short and my_short.moderation_note and my_short.moderation_status != 'published' %}
+                            <div class="alert alert-warning py-1 px-2 small mb-2">审核说明：{{ my_short.moderation_note }}</div>
+                            {% endif %}
+                            <form method="post" action="/contents/{{ content.id }}/reviews">
+                                <input type="hidden" name="kind" value="short">
+                                <input type="hidden" name="next" value="{{ review_next_url }}">
+                                <div class="d-flex flex-wrap gap-2 align-items-center mb-2">
+                                    <label class="small text-muted mb-0" for="ugc-short-score">评分</label>
+                                    <select class="form-select form-select-sm" id="ugc-short-score" name="score" style="width: auto;">
+                                        <option value="">不打分</option>
+                                        {% for n in range(ugc_score_max, ugc_score_min - 1, -1) %}
+                                        <option value="{{ n }}" {% if my_short and my_short.score == n %}selected{% endif %}>{{ n }} 分</option>
+                                        {% endfor %}
+                                    </select>
+                                </div>
+                                <textarea class="form-control form-control-sm mb-2" name="body" rows="3"
+                                          maxlength="{{ ugc_max_short }}" required
+                                          placeholder="一句话说说你的看法（最多 {{ ugc_max_short }} 字）">{{ my_short.body if my_short else '' }}</textarea>
+                                <button class="btn btn-primary btn-sm" type="submit">{{ '更新短评' if my_short else '发布短评' }}</button>
+                            </form>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-12 col-lg-6">
+                    <div class="card app-card h-100">
+                        <div class="card-body p-3">
+                            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+                                <span class="fw-semibold small">写长评</span>
+                                {% if my_long %}
+                                <span class="badge {{ 'bg-success' if my_long.moderation_status == 'published' else ('bg-warning text-dark' if my_long.moderation_status == 'pending' else 'bg-secondary') }}">
+                                    我的长评：{{ ugc_mod_labels.get(my_long.moderation_status, my_long.moderation_status) }}
+                                </span>
+                                {% endif %}
+                            </div>
+                            {% if my_long and my_long.moderation_note and my_long.moderation_status != 'published' %}
+                            <div class="alert alert-warning py-1 px-2 small mb-2">审核说明：{{ my_long.moderation_note }}</div>
+                            {% endif %}
+                            <form method="post" action="/contents/{{ content.id }}/reviews">
+                                <input type="hidden" name="kind" value="long">
+                                <input type="hidden" name="next" value="{{ review_next_url }}">
+                                <input class="form-control form-control-sm mb-2" type="text" name="title"
+                                       maxlength="{{ ugc_max_title }}" required
+                                       placeholder="长评标题（最多 {{ ugc_max_title }} 字）"
+                                       value="{{ my_long.title if my_long else '' }}">
+                                <div class="d-flex flex-wrap gap-2 align-items-center mb-2">
+                                    <label class="small text-muted mb-0" for="ugc-long-score">评分</label>
+                                    <select class="form-select form-select-sm" id="ugc-long-score" name="score" style="width: auto;">
+                                        <option value="">不打分</option>
+                                        {% for n in range(ugc_score_max, ugc_score_min - 1, -1) %}
+                                        <option value="{{ n }}" {% if my_long and my_long.score == n %}selected{% endif %}>{{ n }} 分</option>
+                                        {% endfor %}
+                                    </select>
+                                </div>
+                                <textarea class="form-control form-control-sm mb-2" name="body" rows="4"
+                                          maxlength="{{ ugc_max_long }}" required
+                                          placeholder="正文（20–{{ ugc_max_long }} 字）">{{ my_long.body if my_long else '' }}</textarea>
+                                <button class="btn btn-primary btn-sm" type="submit">{{ '更新长评' if my_long else '发布长评' }}</button>
+                            </form>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            {% endif %}
+        {% else %}
+        <div class="alert alert-light border small mb-3">
+            <a href="/login?next={{ (request.url.path ~ ('?' ~ request.url.query if request.url.query else '')) | urlencode }}">登录</a>后可以打分、写短评或长评。
+        </div>
+        {% endif %}
+    {% else %}
+    <div class="alert alert-secondary py-2 small">社区评价维护中，暂时无法发表评价。</div>
+    {% endif %}
+
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+        <span class="small text-muted">
+            共 {{ ugc_total }} 条{{ ugc_kind_labels.get(ugc_kind, '评价') }} · 第 {{ ugc_page }}/{{ ugc_total_pages }} 页
+        </span>
+        <div class="tag-filter">
+            <a class="ugc-chip{% if ugc_sort == 'hot' %} active{% endif %}"
+               href="/contents/{{ content.id }}?ugc_kind={{ ugc_kind }}&amp;ugc_sort=hot#reviews">最有用</a>
+            <a class="ugc-chip{% if ugc_sort == 'new' %} active{% endif %}"
+               href="/contents/{{ content.id }}?ugc_kind={{ ugc_kind }}&amp;ugc_sort=new#reviews">最新</a>
+        </div>
+    </div>
+
+    {% if ugc_reviews %}
+        {% for row in ugc_reviews %}
+        {% include "_review_item.html" %}
+        {% endfor %}
+        {{ pager('/contents/' ~ content.id ~ '?ugc_kind=' ~ ugc_kind ~ '&ugc_sort=' ~ ugc_sort ~ '&', ugc_page, ugc_total_pages, '#reviews') }}
+    {% else %}
+    <div class="detail-empty">还没有{{ ugc_kind_labels.get(ugc_kind, '评价') }}，来写第一条吧。</div>
+    {% endif %}
+</section>
+
+{% include "_comments_block.html" %}

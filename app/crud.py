@@ -4250,8 +4250,48 @@ def seed_initial_data(engine: Engine) -> int:
         db.close()
 
 
+# UGC 社区新增在 users / contents 上的列：正式结构归 Alembic 0003 管理，不进上面的
+# 冻结历史兜底链；这里单独提供幂等补列供 init_db（临时旧表场景）与手工建小表的测试补齐，
+# 避免 ORM 查询 User / Content 全列时报 no such column。
+_UGC_USER_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("profile_public", "BOOLEAN NOT NULL DEFAULT 1"),
+    ("show_bio_public", "BOOLEAN NOT NULL DEFAULT 1"),
+    ("show_collections_public", "BOOLEAN NOT NULL DEFAULT 1"),
+    ("show_reviews_public", "BOOLEAN NOT NULL DEFAULT 1"),
+    ("muted_until", "DATETIME"),
+    ("pause_view_history", "BOOLEAN NOT NULL DEFAULT 0"),
+)
+_UGC_CONTENT_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("ugc_score", "FLOAT"),
+    ("ugc_score_count", "INTEGER NOT NULL DEFAULT 0"),
+)
+
+
+def ensure_ugc_columns(engine: Engine) -> list[str]:
+    """幂等补齐 UGC 社区在 users / contents 上的新列（返回 ``table.column`` 列表）。"""
+    inspector = inspect(engine)
+    tables = set(inspector.get_table_names())
+    added: list[str] = []
+    for table_name, specs in (
+        ("users", _UGC_USER_COLUMNS),
+        ("contents", _UGC_CONTENT_COLUMNS),
+    ):
+        if table_name not in tables:
+            continue
+        existing = {col["name"] for col in inspector.get_columns(table_name)}
+        for name, ddl in specs:
+            if name in existing:
+                continue
+            with engine.begin() as connection:
+                connection.execute(
+                    text(f"ALTER TABLE {table_name} ADD COLUMN {name} {ddl}")
+                )
+            added.append(f"{table_name}.{name}")
+    return added
+
+
 def init_db(engine: Engine) -> int:
-    """测试与独立脚本显式建库入口：create_all + 历史兜底链 + 初始播种，返回内容播种行数。
+    """测试与独立脚本显式建库入口：create_all + 补列兜底链 + 初始播种，返回内容播种行数。
 
     - create_all 只新增缺失的表，不改动、不清空已有表与数据；
     - 这里不写入 alembic_version：之后若走 Alembic 启动/迁移，会按「历史库首次接入」
@@ -4260,6 +4300,7 @@ def init_db(engine: Engine) -> int:
     """
     Base.metadata.create_all(bind=engine)
     ensure_legacy_schema_guards(engine)
+    ensure_ugc_columns(engine)
     return seed_initial_data(engine)
 
 
@@ -5181,18 +5222,18 @@ def count_favorites(
 
     只数 favorited 行：取消过收藏但标注还在的作品不算在名单里。
     """
+    # 内连接 contents，与列表/分类计数口径一致：作品被删后残留的关系行不算进名单。
     stmt = (
         select(func.count())
         .select_from(ContentFavorite)
+        .join(Content, Content.id == ContentFavorite.content_id)
         .where(
             ContentFavorite.user_id == user_id,
             ContentFavorite.favorited.is_(True),
         )
     )
     if content_type is not None:
-        stmt = stmt.join(Content, Content.id == ContentFavorite.content_id).where(
-            Content.type == content_type
-        )
+        stmt = stmt.where(Content.type == content_type)
     return db.scalar(stmt) or 0
 
 
@@ -5258,12 +5299,28 @@ def remove_favorite(db: Session, user_id: int, content_id: int) -> bool:
     return True
 
 
-def clear_favorites(
-    db: Session, user_id: int, content_type: str | None = None
-) -> int:
-    """清空收藏，返回取消收藏的条数；指定 content_type 时只清空该分类。
+def _like_pattern(keyword: str) -> str:
+    """构造大小写不敏感的 LIKE 模式并转义 % _ \\，配合 .ilike(pattern, escape="\\\\") 使用。"""
+    escaped = (
+        keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    )
+    return f"%{escaped}%"
 
-    语义与单条取消一致：标注保留（只是不再出现在名单里），空壳行顺手删掉。
+
+def clear_favorites(
+    db: Session,
+    user_id: int,
+    content_type: str | None = None,
+    status: str | None = None,
+    keyword: str | None = None,
+) -> int:
+    """清空收藏，返回取消收藏的条数；可同时限定分类、标注与搜索关键词范围。
+
+    - content_type 非空：只清空该分类；
+    - status 非空：只清空该标注（``unmarked`` 表示未标注）；与页面当前筛选一致，
+      避免用户筛着「想看」点清空却把「看过」也一起清掉；
+    - keyword 非空：只清空标题匹配关键词的收藏（与搜索框结果范围一致）；
+    - 语义与单条取消一致：标注保留（只是不再出现在名单里），空壳行顺手删掉。
     """
     stmt = update(ContentFavorite).where(
         ContentFavorite.user_id == user_id,
@@ -5273,6 +5330,18 @@ def clear_favorites(
         stmt = stmt.where(
             ContentFavorite.content_id.in_(
                 select(Content.id).where(Content.type == content_type)
+            )
+        )
+    if status == STATUS_FILTER_UNMARKED:
+        stmt = stmt.where(ContentFavorite.status.is_(None))
+    elif status is not None:
+        stmt = stmt.where(ContentFavorite.status == status)
+    if keyword and keyword.strip():
+        stmt = stmt.where(
+            ContentFavorite.content_id.in_(
+                select(Content.id).where(
+                    Content.title.ilike(_like_pattern(keyword.strip()), escape="\\")
+                )
             )
         )
     result = db.execute(stmt.values(favorited=False))
@@ -5287,6 +5356,24 @@ def clear_favorites(
     return result.rowcount or 0
 
 
+# 收藏/标注找回列表的排序取值（页面下拉与 crud 共用白名单）。
+FAVORITE_SORT_VALUES = ("recent", "marked", "rating", "title")
+
+
+def _favorite_order_by(sort: str):
+    if sort == "rating":
+        return (Content.rating.desc(), Content.id.desc())
+    if sort == "title":
+        return (Content.title.asc(), Content.id.asc())
+    if sort == "marked":
+        return (
+            ContentFavorite.status_updated_at.desc(),
+            ContentFavorite.created_at.desc(),
+            Content.id.desc(),
+        )
+    return (ContentFavorite.created_at.desc(), Content.id.desc())
+
+
 def list_favorites(
     db: Session,
     user_id: int,
@@ -5294,11 +5381,15 @@ def list_favorites(
     page_size: int = 20,
     content_type: str | None = None,
     status: str | None = None,
+    keyword: str | None = None,
+    sort: str = "recent",
 ) -> tuple[int, list[Content]]:
-    """收藏作品分页（按收藏时间倒序）：内连接 contents，作品已删则不展示。
+    """收藏作品分页：内连接 contents，作品已删则不展示。
 
     - content_type 非空时按内容类型筛选（追番 / 漫画 / 游戏 / 轻小说）；
-    - status 非空时按标注筛选；传 ``STATUS_FILTER_UNMARKED`` 筛「未标注」。
+    - status 非空时按标注筛选；传 ``STATUS_FILTER_UNMARKED`` 筛「未标注」；
+    - keyword 非空时按标题模糊搜索（大小写不敏感，% 与 _ 按字面匹配）；
+    - sort 取值见 FAVORITE_SORT_VALUES，未知值回退按收藏时间倒序。
     """
     base = (
         select(Content)
@@ -5314,20 +5405,248 @@ def list_favorites(
         base = base.where(ContentFavorite.status.is_(None))
     elif status is not None:
         base = base.where(ContentFavorite.status == status)
+    if keyword and keyword.strip():
+        base = base.where(
+            Content.title.ilike(_like_pattern(keyword.strip()), escape="\\")
+        )
     total = (
         db.scalar(select(func.count()).select_from(base.order_by(None).subquery())) or 0
     )
     items = list(
         db.scalars(
-            base.order_by(
-                ContentFavorite.created_at.desc(),
-                Content.id.desc(),
-            )
+            base.order_by(*_favorite_order_by(sort))
             .offset((page - 1) * page_size)
             .limit(page_size)
         )
     )
     return total, items
+
+
+def count_marked_contents(db: Session, user_id: int) -> int:
+    """有标注的作品总数（不论是否仍在收藏名单里），供「标注找回」视图计数。"""
+    return (
+        db.scalar(
+            select(func.count())
+            .select_from(ContentFavorite)
+            .join(Content, Content.id == ContentFavorite.content_id)
+            .where(
+                ContentFavorite.user_id == user_id,
+                ContentFavorite.status.is_not(None),
+            )
+        )
+        or 0
+    )
+
+
+def list_marked_contents(
+    db: Session,
+    user_id: int,
+    page: int = 1,
+    page_size: int = 20,
+    content_type: str | None = None,
+    status: str | None = None,
+    keyword: str | None = None,
+    sort: str = "marked",
+) -> tuple[int, list[Content]]:
+    """列出有标注的作品（含已取消收藏但标注仍保留的），默认按标注时间倒序。
+
+    解决「详情页显示已标注，但个人空间收藏列表只查 favorited=True 找不到」的断点；
+    同样支持标题搜索与排序切换（recent/marked/rating/title）。
+    """
+    base = (
+        select(Content)
+        .join(ContentFavorite, ContentFavorite.content_id == Content.id)
+        .where(
+            ContentFavorite.user_id == user_id,
+            ContentFavorite.status.is_not(None),
+        )
+    )
+    if content_type is not None:
+        base = base.where(Content.type == content_type)
+    if status is not None:
+        base = base.where(ContentFavorite.status == status)
+    if keyword and keyword.strip():
+        base = base.where(
+            Content.title.ilike(_like_pattern(keyword.strip()), escape="\\")
+        )
+    total = db.scalar(select(func.count()).select_from(base.subquery())) or 0
+    order = _favorite_order_by(sort)
+    if sort == "recent":
+        order = (
+            ContentFavorite.status_updated_at.desc(),
+            ContentFavorite.created_at.desc(),
+            Content.id.desc(),
+        )
+    items = list(
+        db.scalars(
+            base.order_by(*order)
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+    )
+    return total, items
+
+
+def get_favorited_content_ids(
+    db: Session, user_id: int, content_ids: list[int]
+) -> set[int]:
+    """批量判断哪些作品当前仍在收藏名单里（标注找回视图展示「未在收藏夹」徽标用）。"""
+    if not content_ids:
+        return set()
+    return set(
+        db.scalars(
+            select(ContentFavorite.content_id).where(
+                ContentFavorite.user_id == user_id,
+                ContentFavorite.favorited.is_(True),
+                ContentFavorite.content_id.in_(content_ids),
+            )
+        )
+    )
+
+
+def _has_orphan_rows(
+    db: Session, model, user_id: int, target_column, target_ids
+) -> bool:
+    """只读探测某关系表是否存在孤儿行（避免每次打开空间都做无谓的 DELETE 写事务）。"""
+    return (
+        db.scalar(
+            select(model.id)
+            .where(model.user_id == user_id, target_column.not_in(target_ids))
+            .limit(1)
+        )
+        is not None
+    )
+
+
+def cleanup_orphan_user_relations(db: Session, user_id: int) -> dict[str, int]:
+    """回收当前用户在已删除作品/资讯上残留的孤儿关系行（个人空间访问时惰性清理）。
+
+    先做只读 EXISTS 探测：没有孤儿行时不执行 DELETE、不开启写事务（SQLite 单写者下
+    避免每次打开个人空间都抢一次写锁）；确有孤儿时才清理。返回各表清理条数。
+    """
+    content_ids = select(Content.id)
+    deleted_favs = 0
+    if _has_orphan_rows(
+        db, ContentFavorite, user_id, ContentFavorite.content_id, content_ids
+    ):
+        deleted_favs = db.execute(
+            sa_delete(ContentFavorite).where(
+                ContentFavorite.user_id == user_id,
+                ContentFavorite.content_id.not_in(content_ids),
+            )
+        ).rowcount or 0
+    deleted_history = 0
+    if _has_orphan_rows(
+        db, ContentViewHistory, user_id, ContentViewHistory.content_id, content_ids
+    ):
+        deleted_history = db.execute(
+            sa_delete(ContentViewHistory).where(
+                ContentViewHistory.user_id == user_id,
+                ContentViewHistory.content_id.not_in(content_ids),
+            )
+        ).rowcount or 0
+    article_ids = select(Article.id)
+    deleted_article_favs = 0
+    if _has_orphan_rows(
+        db, ArticleFavorite, user_id, ArticleFavorite.article_id, article_ids
+    ):
+        deleted_article_favs = db.execute(
+            sa_delete(ArticleFavorite).where(
+                ArticleFavorite.user_id == user_id,
+                ArticleFavorite.article_id.not_in(article_ids),
+            )
+        ).rowcount or 0
+    # 评价的孤儿清理在 ugc 领域层（还要连带清评论/点赞/重算分数），局部导入避免循环依赖
+    from app import ugc
+
+    deleted_reviews = ugc.cleanup_orphan_reviews(db, user_id)
+    if deleted_favs or deleted_history or deleted_article_favs:
+        db.commit()
+    return {
+        "favorites": deleted_favs,
+        "history": deleted_history,
+        "article_favorites": deleted_article_favs,
+        "reviews": deleted_reviews,
+    }
+
+
+def batch_set_content_status(
+    db: Session, user_id: int, content_ids: list[int], status: str
+) -> int:
+    """批量写标注（自动加入收藏名单），单事务提交，返回处理条数；非法标注抛 ValueError。"""
+    if status not in CONTENT_STATUS_LABELS:
+        raise ValueError(f"不支持的标注：{status}")
+    now = datetime.now()
+    changed = 0
+    for cid in dict.fromkeys(content_ids):
+        row = _get_favorite_row(db, user_id, cid)
+        if row is None:
+            db.add(
+                ContentFavorite(
+                    user_id=user_id,
+                    content_id=cid,
+                    favorited=True,
+                    status=status,
+                    status_updated_at=now,
+                )
+            )
+        else:
+            row.status = status
+            row.status_updated_at = now
+            row.favorited = True
+        changed += 1
+    db.commit()
+    return changed
+
+
+def batch_clear_content_status(
+    db: Session, user_id: int, content_ids: list[int]
+) -> int:
+    """批量清除标注（收藏关系保留；两字段都空的行删除），单事务提交，返回处理条数。"""
+    changed = 0
+    for cid in dict.fromkeys(content_ids):
+        row = _get_favorite_row(db, user_id, cid)
+        if row is None or row.status is None:
+            continue
+        row.status = None
+        row.status_updated_at = None
+        if not row.favorited:
+            db.delete(row)
+        changed += 1
+    db.commit()
+    return changed
+
+
+def batch_remove_favorites(db: Session, user_id: int, content_ids: list[int]) -> int:
+    """批量移出收藏夹（标注保留，与单条取消收藏语义一致），单事务提交，返回处理条数。"""
+    changed = 0
+    for cid in dict.fromkeys(content_ids):
+        row = _get_favorite_row(db, user_id, cid)
+        if row is None or not row.favorited:
+            continue
+        row.favorited = False
+        if row.status is None:
+            db.delete(row)
+        changed += 1
+    db.commit()
+    return changed
+
+
+def update_user_privacy(
+    db: Session,
+    account: "User",
+    *,
+    profile_public: bool,
+    show_bio_public: bool,
+    show_collections_public: bool,
+    show_reviews_public: bool,
+) -> None:
+    """保存公开主页隐私开关（四个布尔一起落库）。"""
+    account.profile_public = bool(profile_public)
+    account.show_bio_public = bool(show_bio_public)
+    account.show_collections_public = bool(show_collections_public)
+    account.show_reviews_public = bool(show_reviews_public)
+    db.commit()
 
 
 # ---------- 资讯收藏（2026-10-24） ----------
@@ -7243,11 +7562,12 @@ def clear_user_llm_config(db: Session, user_id: int) -> None:
 
 
 def count_view_history(db: Session, user_id: int) -> int:
-    """浏览记录条数（个人空间统计卡）。"""
+    """浏览记录条数（个人空间统计卡）：内连接 contents，与列表口径一致。"""
     return (
         db.scalar(
             select(func.count())
             .select_from(ContentViewHistory)
+            .join(Content, Content.id == ContentViewHistory.content_id)
             .where(ContentViewHistory.user_id == user_id)
         )
         or 0
@@ -7316,9 +7636,12 @@ def list_view_history(
     user_id: int,
     page: int = 1,
     page_size: int = 20,
+    keyword: str | None = None,
+    content_type: str | None = None,
 ) -> tuple[int, list[tuple[Content, datetime]]]:
     """浏览记录分页（按浏览时间倒序）：内连接 contents，作品已删则不展示。
 
+    支持按作品类型筛选与标题关键词搜索（关键词与 % _ 按字面匹配）；
     返回 (总数, [(Content, viewed_at), ...])，模板按作品字段 + 浏览时间渲染。
     """
     base = (
@@ -7326,6 +7649,12 @@ def list_view_history(
         .join(ContentViewHistory, ContentViewHistory.content_id == Content.id)
         .where(ContentViewHistory.user_id == user_id)
     )
+    if content_type is not None:
+        base = base.where(Content.type == content_type)
+    if keyword and keyword.strip():
+        base = base.where(
+            Content.title.ilike(_like_pattern(keyword.strip()), escape="\\")
+        )
     total = (
         db.scalar(select(func.count()).select_from(base.order_by(None).subquery())) or 0
     )

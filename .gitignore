@@ -35,6 +35,7 @@ backup.bat
 
 # 本地记忆与项目数据（不入库）
 .workbuddy/
+.workbuddy-ai/
 
 # 运维运行时锁目录（本机运行产物，不入库）
 .ops/

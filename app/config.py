@@ -155,6 +155,22 @@ class Settings(BaseSettings):
     # 单次生成的输出上限；报告较长，给足 token 避免被截断（0 表示不传，用服务端默认）。
     persona_llm_max_tokens: int = 2000
 
+    # ---------- UGC 社区（评价 / 评论 / 分级审核） ----------
+    # 评论区与评价总开关：False 时写入接口全部拒绝（fail-closed），列表返回空，可一键回滚。
+    # 必须在 Settings 正式声明：pydantic-settings 默认禁止 .env 出现未声明的键。
+    ugc_comments_enabled: bool = True
+    # 注册不足该小时数（或邮箱未验证）的新账号，发布评价/评论一律先审后发（pending）。
+    ugc_new_user_review_hours: int = 24
+    # 敏感词配置（中英文逗号分隔可混用）：
+    # - 命中「复核词表」（配置 + 词表文件）默认转 pending 人工复核；
+    # - 命中「硬拦截词表」直接拒绝发布（不入库）。
+    ugc_sensitive_words: str = ""
+    ugc_block_words: str = ""
+    # 复核词表文件：UTF-8 文本，一行一个词，# 开头为注释行；相对项目根目录。
+    ugc_sensitive_words_file: str = "data/ugc_sensitive_words.txt"
+    # 命中复核词表后的动作："review"（转人工 pending，默认）或 "block"（直接拒绝）。
+    ugc_sensitive_word_action: str = "review"
+
     # ---------- 数据库结构迁移（Alembic） ----------
     # 服务启动（导入 app.main）时是否自动把数据库结构迁移到最新版本：
     # - True（默认）：本地开发与单机部署省心，启动时带跨进程锁执行迁移；

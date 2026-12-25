@@ -13,8 +13,7 @@ from fastapi import Depends, Request
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session
 
-from app import media
-from app import persona
+from app import media, persona
 from app.config import settings
 from app.database import get_db
 from app.rating import rating_display
@@ -193,15 +192,21 @@ _MISSING_DEFAULT = {"layout": "base_content.html", "platform": "ACGN 内容平�
                     "back_href": "/", "back_label": "返回列表"}
 
 
-def render_missing(request: Request, subject: str, subject_id):
+def render_missing(request: Request, subject: str, subject_id, *, reason: str = ""):
     """统一 404 页面；subject 区分“内容/资讯/测试用例/执行记录”等主体。
 
-    主体决定使用内容平台还是测试管理平台的布局，保证 404 页面也处于正确的区域。
+    主体决定使用内容平台还是测试管理平台的布局，保证 404 页面也处于正确的区域；
+    reason 可给出更友好的隐藏/未公开提示（如对方关闭了公开主页）。
     """
     section = _MISSING_SECTIONS.get(subject, _MISSING_DEFAULT)
     return templates.TemplateResponse(
         request=request,
         name="404.html",
-        context={"subject": subject, "content_id": subject_id, **section},
+        context={
+            "subject": subject,
+            "content_id": subject_id,
+            "missing_reason": reason,
+            **section,
+        },
         status_code=404,
     )

@@ -76,6 +76,8 @@ class CurrentUser:
     username: str
     role: str
     avatar_url: str | None = None
+    # 浏览记录暂停开关：详情页据此决定是否写入 content_view_history。
+    pause_view_history: bool = False
 
     @property
     def is_staff(self) -> bool:
@@ -135,6 +137,7 @@ def get_current_user(request: Request, db: Session) -> CurrentUser | None:
         username=account.username,
         role=account.role,
         avatar_url=account.avatar_url,
+        pause_view_history=bool(account.pause_view_history),
     )
 
 
@@ -152,6 +155,14 @@ def safe_next_url(next_url: str | None) -> str:
     if not next_url or not next_url.startswith("/") or next_url.startswith("//"):
         return "/"
     return next_url
+
+
+def safe_return_url(next_url: str | None, fallback: str) -> str:
+    """安全回跳：站内相对路径原样使用，为空或不合法时回到指定 fallback。"""
+    raw = (next_url or "").strip()
+    if not raw or not raw.startswith("/") or raw.startswith("//"):
+        return fallback
+    return raw
 
 
 def require_admin_page(request: Request, db: DbSession) -> CurrentUser:

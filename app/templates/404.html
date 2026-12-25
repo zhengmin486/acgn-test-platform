@@ -7,7 +7,11 @@
     <div class="card-body p-4 p-md-5 text-center">
         <div class="error-code mb-2" aria-hidden="true">404</div>
         <h1 class="h5 mb-2">{{ subject }}不存在</h1>
+        {% if missing_reason %}
+        <p class="text-muted small mb-3">{{ missing_reason }}</p>
+        {% else %}
         <p class="text-muted small mb-3">未找到 id={{ content_id }} 对应的{{ subject }}。</p>
+        {% endif %}
         <a class="btn btn-primary btn-sm" href="{{ back_href | default('/') }}">{{ back_label | default("返回列表") }}</a>
     </div>
 </div>

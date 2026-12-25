@@ -1,0 +1,64 @@
+{# 单条社区评价卡片：作品详情、公开主页、我的评价列表共用。
+   调用方在 include 前设置 row（{review, user, liked}）、review_next_url（表单回跳地址）。
+   可选 review_show_full=True 展示完整正文（默认摘要 200 字 + 详情页链接）。 #}
+{% set r = row.review %}
+{% set u = row.user %}
+<div class="card app-card ugc-review-card mb-2" id="review-{{ r.id }}">
+    <div class="card-body p-3">
+        <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-1">
+            <div class="d-flex flex-wrap align-items-center gap-2">
+                {% if u and u.avatar_url %}
+                <img class="ugc-avatar" src="{{ u.avatar_url }}" alt="" width="28" height="28" loading="lazy" decoding="async">
+                {% else %}
+                <span class="ugc-avatar ugc-avatar-fallback" aria-hidden="true">{{ (u.username[:1] | upper) if u else '?' }}</span>
+                {% endif %}
+                {% if u and u.profile_public %}
+                <a class="fw-semibold small" href="/users/{{ u.username | urlencode }}">{{ u.username }}</a>
+                {% elif u %}
+                <span class="fw-semibold small">{{ u.username }}</span>
+                {% else %}
+                <span class="fw-semibold small">已注销用户</span>
+                {% endif %}
+                {% if r.status and status_labels %}<span class="badge bg-light text-dark border">{{ status_labels.get(r.status, r.status) }}</span>{% endif %}
+                {% if r.score %}<span class="badge bg-warning text-dark">{{ r.score }} / 10 分</span>{% endif %}
+                {% if r.kind == 'long' %}<span class="badge bg-primary">长评</span>{% endif %}
+                {% if r.moderation_status != 'published' %}
+                <span class="badge {{ 'bg-warning text-dark' if r.moderation_status == 'pending' else 'bg-secondary' }}">
+                    {{ review_mod_labels.get(r.moderation_status, r.moderation_status) }}
+                </span>
+                {% endif %}
+            </div>
+            <span class="text-muted small">{{ r.created_at.strftime('%Y-%m-%d %H:%M') }}</span>
+        </div>
+        {% if r.title %}<div class="fw-semibold mb-1">{{ r.title }}</div>{% endif %}
+        <div class="ugc-review-body{% if not review_show_full %} ugc-review-body--clamped{% endif %}">{{ r.body }}</div>
+        {% if r.moderation_status != 'published' and r.moderation_note and (viewer_id == r.user_id or is_staff_viewer) %}
+        <div class="small text-muted mt-1">审核说明：{{ r.moderation_note }}</div>
+        {% endif %}
+        <div class="d-flex flex-wrap align-items-center gap-2 mt-2">
+            {% if current_user and r.moderation_status == 'published' and current_user.id != r.user_id %}
+            <form method="post" action="{{ vote_action }}" class="m-0">
+                <input type="hidden" name="target_type" value="review">
+                <input type="hidden" name="target_id" value="{{ r.id }}">
+                <input type="hidden" name="next" value="{{ review_next_url }}">
+                <button class="ugc-action-btn{% if row.liked %} active{% endif %}" type="submit">
+                    {{ '已点有用' if row.liked else '有用' }} {{ r.like_count }}
+                </button>
+            </form>
+            {% elif r.like_count %}
+            <span class="ugc-action-static">有用 {{ r.like_count }}</span>
+            {% endif %}
+            <a class="ugc-action-btn" href="/reviews/{{ r.id }}">回复 {{ r.reply_count }}</a>
+            {% if r.kind == 'long' or r.body|length > 200 %}
+            <a class="ugc-action-btn" href="/reviews/{{ r.id }}">查看全文</a>
+            {% endif %}
+            {% if current_user and (current_user.id == r.user_id or is_staff_viewer) %}
+            <form method="post" action="/reviews/{{ r.id }}/delete" class="m-0 ms-auto"
+                  data-confirm="确定删除这条评价吗？其下回复会一并清理，站内评分会重算。" data-confirm-title="删除评价">
+                <input type="hidden" name="next" value="{{ review_next_url }}">
+                <button class="ugc-action-btn text-danger" type="submit">删除</button>
+            </form>
+            {% endif %}
+        </div>
+    </div>
+</div>

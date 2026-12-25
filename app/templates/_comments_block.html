@@ -1,0 +1,177 @@
+{# 通用两层评论区：作品讨论区 / 资讯讨论区 / 评价回复区共用。
+   依赖上下文：comment_target_type/id、comment_items、comment_total、comment_page、
+   comment_total_pages、comment_page_base、comment_title、comment_anchor、
+   comment_action、vote_action、report_action、report_presets、
+   viewer_id、is_staff_viewer、viewer_is_muted、ugc_enabled、ugc_max_comment。
+   楼中楼最多两层：回复楼内某条时 parent_id 仍指向主楼、reply_to_user_id 指向被回复人。 #}
+{% from "_pager.html" import pager %}
+
+{% macro _avatar(user, size=28) %}
+{% if user and user.avatar_url %}
+<img class="ugc-avatar" src="{{ user.avatar_url }}" alt="" width="{{ size }}" height="{{ size }}" loading="lazy" decoding="async">
+{% else %}
+<span class="ugc-avatar ugc-avatar-fallback" aria-hidden="true">{{ (user.username[:1] | upper) if user else '?' }}</span>
+{% endif %}
+{% endmacro %}
+
+{% macro render_comment(card, is_reply=False) %}
+{% set c = card.comment %}
+{% set u = card.user %}
+{% set can_own = current_user and (current_user.id == c.user_id or is_staff_viewer) %}
+{% set comment_next = request.url.path ~ ('?' ~ request.url.query if request.url.query else '') ~ '#' ~ comment_anchor %}
+<div class="ugc-comment{% if is_reply %} ugc-comment--reply{% endif %}{% if c.status == 'deleted' %} ugc-comment--deleted{% endif %}" id="comment-{{ c.id }}">
+    <div class="ugc-comment-head">
+        {{ _avatar(u) }}
+        <div class="ugc-comment-meta">
+            {% if u and c.status != 'deleted' and card.user_profile_public %}
+            <a class="ugc-author fw-semibold" href="/users/{{ u.username | urlencode }}">{{ u.username }}</a>
+            {% else %}
+            <span class="ugc-author fw-semibold">{{ u.username if u else '用户' }}</span>
+            {% endif %}
+            {% if is_reply and card.reply_to_name and (not u or card.reply_to_name != u.username) %}
+            <span class="text-muted small">回复 @{{ card.reply_to_name }}</span>
+            {% endif %}
+            {% if c.status == 'pending' %}<span class="badge bg-warning text-dark">审核中</span>{% endif %}
+            {% if c.status == 'hidden' %}<span class="badge bg-secondary">已隐藏</span>{% endif %}
+            {% if c.status == 'deleted' %}<span class="badge bg-light text-dark border">已删除</span>{% endif %}
+            <span class="text-muted small">{{ c.created_at.strftime('%Y-%m-%d %H:%M') }}</span>
+        </div>
+    </div>
+    <div class="ugc-comment-body">{{ card.body_display }}</div>
+    {% if c.status == 'hidden' and c.moderation_note and (can_own or is_staff_viewer) %}
+    <div class="small text-muted mb-1">处置说明：{{ c.moderation_note }}</div>
+    {% endif %}
+    {% if c.status != 'deleted' %}
+    <div class="ugc-comment-actions">
+        {% if current_user and c.status == 'published' and current_user.id != c.user_id %}
+        <form method="post" action="{{ vote_action }}" class="d-inline m-0">
+            <input type="hidden" name="target_type" value="comment">
+            <input type="hidden" name="target_id" value="{{ c.id }}">
+            <input type="hidden" name="next" value="{{ comment_next }}">
+            <button class="ugc-action-btn{% if card.liked %} active{% endif %}" type="submit">
+                {{ '已赞' if card.liked else '赞' }} {{ c.like_count }}
+            </button>
+        </form>
+        {% elif c.like_count %}
+        <span class="ugc-action-static">赞 {{ c.like_count }}</span>
+        {% endif %}
+
+        {% if ugc_enabled and current_user and not viewer_is_muted and c.status == 'published' %}
+        <details class="ugc-inline-details">
+            <summary class="ugc-action-btn">回复</summary>
+            <form method="post" action="{{ comment_action }}" class="mt-2">
+                <input type="hidden" name="target_type" value="{{ comment_target_type }}">
+                <input type="hidden" name="target_id" value="{{ comment_target_id }}">
+                <input type="hidden" name="parent_id" value="{{ c.parent_id or c.id }}">
+                {% if is_reply %}<input type="hidden" name="reply_to_user_id" value="{{ c.user_id }}">{% endif %}
+                <input type="hidden" name="next" value="{{ comment_next }}">
+                <textarea class="form-control form-control-sm mb-2" name="body" rows="2"
+                          maxlength="{{ ugc_max_comment }}" required
+                          placeholder="回复 {% if is_reply %}@{{ u.username if u else '' }}{% else %}{{ u.username if u else '' }}{% endif %}…"></textarea>
+                <button class="btn btn-primary btn-sm" type="submit">发表回复</button>
+            </form>
+        </details>
+        {% endif %}
+
+        {% if current_user and c.status == 'published' and current_user.id != c.user_id %}
+        <details class="ugc-inline-details">
+            <summary class="ugc-action-btn text-muted">举报</summary>
+            <form method="post" action="{{ report_action }}" class="mt-2 d-flex flex-wrap gap-2 align-items-center">
+                <input type="hidden" name="target_type" value="comment">
+                <input type="hidden" name="target_id" value="{{ c.id }}">
+                <input type="hidden" name="next" value="{{ comment_next }}">
+                <select class="form-select form-select-sm" name="reason" style="width: auto;" aria-label="举报理由">
+                    {% for key, label in report_presets.items() %}
+                    <option value="{{ key }}">{{ label }}</option>
+                    {% endfor %}
+                </select>
+                <button class="btn btn-outline-danger btn-sm" type="submit">提交举报</button>
+            </form>
+        </details>
+        {% endif %}
+
+        {% if can_own %}
+        <form method="post" action="{{ comment_action }}/{{ c.id }}/delete" class="d-inline m-0"
+              data-confirm="确定删除这条评论吗？正文会显示为 [已删除]，楼内回复仍会保留。" data-confirm-title="删除评论">
+            <input type="hidden" name="next" value="{{ comment_next }}">
+            <button class="ugc-action-btn text-danger" type="submit">删除</button>
+        </form>
+        {% endif %}
+    </div>
+    {% endif %}
+    {% if card.replies %}
+    <div class="ugc-replies">
+        {% for reply in card.replies %}
+        {{ render_comment(reply, True) }}
+        {% endfor %}
+    </div>
+    {% endif %}
+</div>
+{% endmacro %}
+
+{% set comment_next = request.url.path ~ ('?' ~ request.url.query if request.url.query else '') ~ '#' ~ comment_anchor %}
+
+<section class="detail-block ugc-comments" id="{{ comment_anchor }}">
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+        <h3 class="h5 mb-0">{{ comment_title }}（{{ comment_total }}）</h3>
+    </div>
+
+    {% if request.query_params.get('comment_created') %}
+    <div class="alert alert-success py-2 small">评论已发布。</div>
+    {% elif request.query_params.get('comment_pending') %}
+    <div class="alert alert-warning py-2 small">评论已提交，审核通过后对外公开；你可以在本页看到自己的待审评论。</div>
+    {% elif request.query_params.get('comment_deleted') %}
+    <div class="alert alert-info py-2 small">评论已删除。</div>
+    {% elif request.query_params.get('comment_ok') %}
+    <div class="alert alert-info py-2 small">评论已提交。</div>
+    {% endif %}
+    {% if request.query_params.get('comment_err') %}
+    <div class="alert alert-warning py-2 small">发表失败：{{ request.query_params.get('comment_err') }}</div>
+    {% endif %}
+    {% if request.query_params.get('vote_err') %}
+    <div class="alert alert-warning py-2 small">{{ request.query_params.get('vote_err') }}</div>
+    {% endif %}
+    {% if request.query_params.get('report_ok') %}
+    <div class="alert alert-success py-2 small">举报已提交，管理员会尽快核实处理。</div>
+    {% elif request.query_params.get('report_err') %}
+    <div class="alert alert-warning py-2 small">{{ request.query_params.get('report_err') }}</div>
+    {% endif %}
+
+    {% if ugc_enabled %}
+        {% if current_user %}
+            {% if viewer_is_muted %}
+            <div class="alert alert-warning py-2 small">{{ viewer_is_muted }}，暂时无法发表评论。</div>
+            {% else %}
+            <form method="post" action="{{ comment_action }}" class="mb-3">
+                <input type="hidden" name="target_type" value="{{ comment_target_type }}">
+                <input type="hidden" name="target_id" value="{{ comment_target_id }}">
+                <input type="hidden" name="next" value="{{ comment_next }}">
+                <label class="form-label small mb-1" for="comment-body-{{ comment_anchor }}">发表评论</label>
+                <textarea class="form-control mb-2" id="comment-body-{{ comment_anchor }}" name="body"
+                          rows="2" maxlength="{{ ugc_max_comment }}" required
+                          placeholder="友善讨论，最多 {{ ugc_max_comment }} 字"></textarea>
+                <button class="btn btn-primary btn-sm" type="submit">发表评论</button>
+            </form>
+            {% endif %}
+        {% else %}
+        <div class="alert alert-light border small mb-3">
+            <a href="/login?next={{ (request.url.path ~ ('?' ~ request.url.query if request.url.query else '')) | urlencode }}">登录</a>后参与讨论。
+        </div>
+        {% endif %}
+    {% else %}
+    <div class="alert alert-secondary py-2 small">评论区维护中，暂时无法发表评论。</div>
+    {% endif %}
+
+    {% if comment_items %}
+    <div class="ugc-comment-list">
+        {% for card in comment_items %}
+        {{ render_comment(card) }}
+        {% endfor %}
+    </div>
+    {% if comment_total_pages > 1 %}
+    {{ pager(comment_page_base, comment_page, comment_total_pages, '#' ~ comment_anchor) }}
+    {% endif %}
+    {% elif ugc_enabled %}
+    <div class="detail-empty">还没有评论，来说两句吧。</div>
+    {% endif %}
+</section>

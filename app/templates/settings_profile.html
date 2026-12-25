@@ -1,15 +1,15 @@
 {% extends "base_content.html" %}
 {# 账号设置 · 个人资料：性别 / 生日 / 所在地 + 简介。
-   从个人空间（/me）独立成页——/me 是「我收藏了什么」的内容页，资料属于低频设置。
-   三项资料只在本人页面出现：站内没有公开用户主页，也没有任何模板把
-   gender / birthday / location 渲染给别人看。 #}
+   从个人空间（/me）独立成页——/me 是内容与互动页，资料属于低频设置。
+   性别 / 生日 / 所在地永不对外公开；简介是否显示在公开主页（/users/<name>）
+   由「公开与隐私」里的开关控制。 #}
 {% block title %}账号设置 · 个人资料{% endblock %}
 
 {% block content %}
 <div class="d-flex flex-wrap justify-content-between align-items-end gap-2 mb-3">
     <div>
         <h1 class="h3 mb-1 section-heading">账号设置</h1>
-        <p class="text-muted small mb-0">资料、邮箱与手机都在这里管理；这些内容只属于你本人，站内没有公开主页。</p>
+        <p class="text-muted small mb-0">资料、邮箱与手机都在这里管理；性别、生日、所在地永不对外公开，简介是否在公开主页展示可在<a href="/settings/privacy">公开与隐私</a>设置。</p>
     </div>
     <a class="btn btn-outline-secondary btn-sm" href="/me">个人空间 &rarr;</a>
 </div>

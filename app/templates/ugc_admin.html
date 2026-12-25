@@ -1,0 +1,197 @@
+{% extends "base_content.html" %}
+{# 内容管理 · 社区审核（/manage/ugc）：待审评价/评论、举报队列、已隐藏内容恢复与禁言。
+   每个条目一张卡片 + 一个表单，通过不同 submit 按钮的 action 值执行放行/隐藏/删除/驳回。 #}
+{% from "_pager.html" import pager %}
+{% block title %}社区审核{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-end gap-2 mb-3">
+    <div>
+        <h1 class="h3 mb-1 section-heading">社区审核</h1>
+        <p class="text-muted small mb-0">处理待审评价 / 评论与用户举报；被隐藏内容可恢复公开，违规账号可同时禁言。</p>
+    </div>
+    <a class="btn btn-outline-secondary btn-sm" href="/manage">&larr; 返回内容管理</a>
+</div>
+
+{% include "_manage_nav.html" %}
+
+{% if done %}<div class="alert alert-success py-2">{{ done }}</div>{% endif %}
+{% if err %}<div class="alert alert-danger py-2">{{ err }}</div>{% endif %}
+
+<div class="tag-filter mb-3">
+    <a class="tag-chip{% if tab == 'pending_reviews' %} active{% endif %}" href="/manage/ugc?tab=pending_reviews">
+        待审评价<span class="tag-count">{{ badges.reviews }}</span>
+    </a>
+    <a class="tag-chip{% if tab == 'pending_comments' %} active{% endif %}" href="/manage/ugc?tab=pending_comments">
+        待审评论<span class="tag-count">{{ badges.comments }}</span>
+    </a>
+    <a class="tag-chip{% if tab == 'reports' %} active{% endif %}" href="/manage/ugc?tab=reports">
+        待处理举报<span class="tag-count">{{ badges.reports }}</span>
+    </a>
+    <a class="tag-chip{% if tab == 'hidden_reviews' %} active{% endif %}" href="/manage/ugc?tab=hidden_reviews">已隐藏评价</a>
+    <a class="tag-chip{% if tab == 'hidden_comments' %} active{% endif %}" href="/manage/ugc?tab=hidden_comments">已隐藏评论</a>
+</div>
+
+{% if items %}
+<p class="text-muted small mb-2">共 {{ total }} 条 · 第 {{ page }}/{{ total_pages }} 页</p>
+
+{% if tab in ('pending_reviews', 'hidden_reviews') %}
+<div class="d-flex flex-column gap-2">
+    {% for row in items %}
+    {% set r = row.review %}
+    <div class="card app-card">
+        <div class="card-body p-3">
+            <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-2">
+                <div class="d-flex flex-wrap align-items-center gap-2 small">
+                    <span class="badge {{ 'bg-info text-dark' if r.kind == 'short' else 'bg-primary' }}">{{ review_kind_labels.get(r.kind, r.kind) }}</span>
+                    {% if r.score %}<span class="badge bg-warning text-dark">{{ r.score }} / 10 分</span>{% endif %}
+                    <span class="badge {{ 'bg-warning text-dark' if r.moderation_status == 'pending' else 'bg-secondary' }}">{{ review_mod_labels.get(r.moderation_status, r.moderation_status) }}</span>
+                    <span>作者：<strong>{{ row.user.username if row.user else ('用户#' ~ r.user_id) }}</strong>（#{{ r.user_id }}）</span>
+                    {% if row.content %}<a href="/contents/{{ row.content.id }}#reviews">作品：{{ row.content.title }}</a>{% else %}<span class="text-danger">作品已删除 #{{ r.content_id }}</span>{% endif %}
+                    <span class="text-muted">#{{ r.id }} · {{ r.created_at.strftime('%Y-%m-%d %H:%M') }}</span>
+                </div>
+            </div>
+            {% if r.title %}<div class="fw-semibold mb-1">{{ r.title }}</div>{% endif %}
+            <div class="ugc-review-body mb-2">{{ r.body }}</div>
+            {% if r.moderation_note %}<div class="small text-muted mb-2">当前说明：{{ r.moderation_note }}</div>{% endif %}
+            <form method="post" action="/manage/ugc/reviews/{{ r.id }}/moderate" class="row g-2 align-items-end">
+                <input type="hidden" name="return_tab" value="{{ tab }}">
+                <input type="hidden" name="return_page" value="{{ page }}">
+                <div class="col-12 col-md-5">
+                    <label class="form-label small mb-1" for="note-r-{{ r.id }}">处置说明（可选，作者可见）</label>
+                    <input class="form-control form-control-sm" id="note-r-{{ r.id }}" type="text" name="note" maxlength="500"
+                           placeholder="留空使用默认说明">
+                </div>
+                <div class="col-6 col-md-2">
+                    <label class="form-label small mb-1" for="mute-r-{{ r.id }}">禁言作者</label>
+                    <select class="form-select form-select-sm" id="mute-r-{{ r.id }}" name="mute_days">
+                        {% for days, label in mute_options %}
+                        <option value="{{ days }}">{{ label }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="col-12 col-md-5 d-flex flex-wrap gap-2">
+                    {% if r.moderation_status == 'pending' %}
+                    <button class="btn btn-success btn-sm" type="submit" name="action" value="approve">通过并公开</button>
+                    <button class="btn btn-outline-warning btn-sm" type="submit" name="action" value="hide">隐藏</button>
+                    {% else %}
+                    <button class="btn btn-success btn-sm" type="submit" name="action" value="approve">恢复公开</button>
+                    {% endif %}
+                    <button class="btn btn-outline-danger btn-sm" type="submit" name="action" value="delete"
+                            data-confirm="确定删除这条评价吗？其下回复会一并清理，操作不可恢复。" data-confirm-title="删除评价">删除</button>
+                </div>
+            </form>
+        </div>
+    </div>
+    {% endfor %}
+</div>
+
+{% elif tab in ('pending_comments', 'hidden_comments') %}
+<div class="d-flex flex-column gap-2">
+    {% for row in items %}
+    {% set c = row.comment %}
+    <div class="card app-card">
+        <div class="card-body p-3">
+            <div class="d-flex flex-wrap align-items-center gap-2 small mb-2">
+                <span class="badge bg-light text-dark border">{{ comment_target_labels.get(c.target_type, c.target_type) }} #{{ c.target_id }}</span>
+                <span class="badge {{ 'bg-warning text-dark' if c.status == 'pending' else 'bg-secondary' }}">{{ comment_status_labels.get(c.status, c.status) }}</span>
+                <span>作者：<strong>{{ row.user.username if row.user else ('用户#' ~ c.user_id) }}</strong>（#{{ c.user_id }}）</span>
+                {% if c.parent_id %}<span class="text-muted">回复主楼 #{{ c.parent_id }}</span>{% endif %}
+                <span class="text-muted">#{{ c.id }} · {{ c.created_at.strftime('%Y-%m-%d %H:%M') }}</span>
+            </div>
+            <div class="ugc-review-body mb-2">{{ c.body }}</div>
+            {% if c.moderation_note %}<div class="small text-muted mb-2">当前说明：{{ c.moderation_note }}</div>{% endif %}
+            <form method="post" action="/manage/ugc/comments/{{ c.id }}/moderate" class="row g-2 align-items-end">
+                <input type="hidden" name="return_tab" value="{{ tab }}">
+                <input type="hidden" name="return_page" value="{{ page }}">
+                <div class="col-12 col-md-5">
+                    <label class="form-label small mb-1" for="note-c-{{ c.id }}">处置说明（可选，作者可见）</label>
+                    <input class="form-control form-control-sm" id="note-c-{{ c.id }}" type="text" name="note" maxlength="500"
+                           placeholder="留空使用默认说明">
+                </div>
+                <div class="col-6 col-md-2">
+                    <label class="form-label small mb-1" for="mute-c-{{ c.id }}">禁言作者</label>
+                    <select class="form-select form-select-sm" id="mute-c-{{ c.id }}" name="mute_days">
+                        {% for days, label in mute_options %}
+                        <option value="{{ days }}">{{ label }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="col-12 col-md-5 d-flex flex-wrap gap-2">
+                    {% if c.status == 'pending' %}
+                    <button class="btn btn-success btn-sm" type="submit" name="action" value="approve">通过并公开</button>
+                    <button class="btn btn-outline-warning btn-sm" type="submit" name="action" value="hide">隐藏</button>
+                    {% else %}
+                    <button class="btn btn-success btn-sm" type="submit" name="action" value="approve">恢复公开</button>
+                    {% endif %}
+                    <button class="btn btn-outline-danger btn-sm" type="submit" name="action" value="delete"
+                            data-confirm="确定删除这条评论吗？" data-confirm-title="删除评论">删除</button>
+                </div>
+            </form>
+        </div>
+    </div>
+    {% endfor %}
+</div>
+
+{% else %}
+{# 举报队列 #}
+<div class="d-flex flex-column gap-2">
+    {% for row in items %}
+    {% set rep = row.report %}
+    <div class="card app-card">
+        <div class="card-body p-3">
+            <div class="d-flex flex-wrap align-items-center gap-2 small mb-2">
+                <span class="badge bg-light text-dark border">{{ comment_target_labels.get(rep.target_type, rep.target_type) }} #{{ rep.target_id }}</span>
+                <span class="badge bg-danger">待处理</span>
+                <span>举报人：<strong>{{ row.reporter.username if row.reporter else ('用户#' ~ rep.reporter_id) }}</strong></span>
+                <span>理由：<strong>{{ rep.reason }}</strong></span>
+                <span class="text-muted">{{ rep.created_at.strftime('%Y-%m-%d %H:%M') }}</span>
+            </div>
+            <div class="border rounded p-2 mb-2 bg-light">
+                <div class="small text-muted mb-1">
+                    被举报内容作者：{{ row.target_author.username if row.target_author else '未知' }}
+                    · 当前状态：{{ review_mod_labels.get(row.target_state, row.target_state) if rep.target_type == 'review' else comment_status_labels.get(row.target_state, row.target_state) }}
+                </div>
+                <div class="ugc-review-body">{{ row.target_summary }}</div>
+            </div>
+            <form method="post" action="/manage/ugc/reports/{{ rep.id }}/handle" class="row g-2 align-items-end">
+                <input type="hidden" name="return_tab" value="reports">
+                <input type="hidden" name="return_page" value="{{ page }}">
+                <div class="col-12 col-md-5">
+                    <label class="form-label small mb-1" for="note-p-{{ rep.id }}">处理说明（可选）</label>
+                    <input class="form-control form-control-sm" id="note-p-{{ rep.id }}" type="text" name="note" maxlength="500"
+                           placeholder="留空使用默认说明">
+                </div>
+                <div class="col-6 col-md-2">
+                    <label class="form-label small mb-1" for="mute-p-{{ rep.id }}">禁言作者</label>
+                    <select class="form-select form-select-sm" id="mute-p-{{ rep.id }}" name="mute_days">
+                        {% for days, label in mute_options %}
+                        <option value="{{ days }}">{{ label }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="col-12 col-md-5 d-flex flex-wrap gap-2">
+                    <button class="btn btn-outline-warning btn-sm" type="submit" name="action" value="hide">隐藏内容</button>
+                    <button class="btn btn-outline-danger btn-sm" type="submit" name="action" value="delete"
+                            data-confirm="确定删除被举报内容吗？" data-confirm-title="删除被举报内容">删除内容</button>
+                    <button class="btn btn-outline-secondary btn-sm" type="submit" name="action" value="dismiss">驳回举报</button>
+                </div>
+            </form>
+        </div>
+    </div>
+    {% endfor %}
+</div>
+{% endif %}
+
+{{ pager('/manage/ugc?tab=' ~ tab ~ '&', page, total_pages) }}
+
+{% else %}
+<div class="detail-empty">
+    {% if tab == 'pending_reviews' %}没有待审评价。
+    {% elif tab == 'pending_comments' %}没有待审评论。
+    {% elif tab == 'reports' %}没有待处理的举报。
+    {% elif tab == 'hidden_reviews' %}没有被隐藏的评价。
+    {% else %}没有被隐藏的评论。{% endif %}
+</div>
+{% endif %}
+{% endblock %}

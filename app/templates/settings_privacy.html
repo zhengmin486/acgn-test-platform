@@ -1,0 +1,74 @@
+{% extends "base_content.html" %}
+{# 账号设置 · 公开与隐私：控制独立公开主页 /users/<username> 的可见范围。
+   永久不公开项（性别 / 生日 / 所在地 / 邮箱 / 手机 / 浏览记录）在这里明确列出，
+   让用户知道哪些数据不会因为打开主页开关而外泄。 #}
+{% block title %}账号设置 · 公开与隐私{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-end gap-2 mb-3">
+    <div>
+        <h1 class="h3 mb-1 section-heading">账号设置</h1>
+        <p class="text-muted small mb-0">控制你的公开主页（<code>/users/{{ account.username }}</code>）向别人展示哪些内容；个人空间 /me 始终只有你本人能看。</p>
+    </div>
+    <a class="btn btn-outline-secondary btn-sm" href="/me">个人空间 &rarr;</a>
+</div>
+
+{% include "_account_nav.html" %}
+
+{% if flash %}
+<div class="alert alert-{{ flash.level }} py-2">{{ flash.text }}</div>
+{% endif %}
+
+<div class="card app-card">
+    <div class="card-header bg-white d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <span class="fw-semibold">公开主页可见性</span>
+        <a class="btn btn-outline-secondary btn-sm" href="/users/{{ account.username | urlencode }}">预览我的公开主页 &rarr;</a>
+    </div>
+    <div class="card-body">
+        <form method="post" action="/settings/privacy">
+            <div class="form-check form-switch mb-3">
+                <input class="form-check-input" type="checkbox" role="switch" id="prv-profile"
+                       name="profile_public" value="1" {% if account.profile_public %}checked{% endif %}>
+                <label class="form-check-label" for="prv-profile">
+                    <span class="fw-semibold">允许别人访问我的公开主页</span>
+                    <span class="d-block small text-muted">关闭后，其他人和未登录访客访问 /users/{{ account.username }} 会看到 404；你已发布的公开评价仍会显示在作品与评价详情页。</span>
+                </label>
+            </div>
+
+            <div class="border rounded p-3 mb-3 bg-light">
+                <div class="small text-muted mb-2">主页内容分项（总开关关闭时以下分项均不展示）</div>
+                <div class="form-check form-switch mb-2">
+                    <input class="form-check-input" type="checkbox" role="switch" id="prv-bio"
+                           name="show_bio_public" value="1" {% if account.show_bio_public %}checked{% endif %}>
+                    <label class="form-check-label" for="prv-bio">
+                        展示个人简介
+                        <span class="d-block small text-muted">只展示「个人资料」里的简介文本，不会展示性别、生日、所在地。</span>
+                    </label>
+                </div>
+                <div class="form-check form-switch mb-2">
+                    <input class="form-check-input" type="checkbox" role="switch" id="prv-collections"
+                           name="show_collections_public" value="1" {% if account.show_collections_public %}checked{% endif %}>
+                    <label class="form-check-label" for="prv-collections">
+                        展示作品收藏与标注
+                        <span class="d-block small text-muted">展示你在收藏夹里的作品及看过 / 未看 / 想看标注；浏览记录永不公开。</span>
+                    </label>
+                </div>
+                <div class="form-check form-switch mb-0">
+                    <input class="form-check-input" type="checkbox" role="switch" id="prv-reviews"
+                           name="show_reviews_public" value="1" {% if account.show_reviews_public %}checked{% endif %}>
+                    <label class="form-check-label" for="prv-reviews">
+                        展示我发表的评价
+                        <span class="d-block small text-muted">展示已公开的短评与长评；待审核或被隐藏的评价不会对外展示。</span>
+                    </label>
+                </div>
+            </div>
+
+            <div class="alert alert-secondary py-2 small mb-3">
+                <strong>以下信息永远不会出现在公开主页：</strong>性别、生日、所在地、邮箱、手机号、浏览记录、账号安全设置。
+            </div>
+
+            <button class="btn btn-primary btn-sm" type="submit">保存隐私设置</button>
+        </form>
+    </div>
+</div>
+{% endblock %}

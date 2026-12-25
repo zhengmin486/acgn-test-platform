@@ -618,6 +618,16 @@ class TestLegacySchemaMigration:
             "llm_base_url",
             "llm_model",
         }
+        # UGC 社区隐私与禁言列同理：ORM 查 User 前先补齐（正式环境由 Alembic 0003 管理）。
+        assert set(crud.ensure_ugc_columns(engine)) == {
+            "users.profile_public",
+            "users.show_bio_public",
+            "users.show_collections_public",
+            "users.show_reviews_public",
+            "users.muted_until",
+            "users.pause_view_history",
+        }
+        assert crud.ensure_ugc_columns(engine) == []
 
         inspector = inspect(engine)
         columns = {column["name"] for column in inspector.get_columns("users")}

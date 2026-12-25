@@ -44,6 +44,13 @@ class Content(Base):
     # 评分人数（Bangumi 的 rating.total），用于判断评分有没有参考意义。
     # 可空：NULL 表示「没问到人数」，和 0 不同；0 是问到了、确实没人打分。
     rating_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # 站内社区评分聚合：只统计审核通过（published）且打了分的社区评价，与上方
+    # Bangumi 外部评分 rating / rating_count 完全分开，互不回写、互不混淆。
+    # 迁移见 alembic/versions/0003_ugc_community.py。
+    ugc_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    ugc_score_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
     bangumi_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     source_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     image_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
@@ -612,10 +619,14 @@ class User(Base):
       历史账号该列为 NULL，按「从未改密」处理，不受影响。
     - bio 为个人空间「简介」：自由文本，NULL / 空串表示未填写；
       历史库由 crud.ensure_user_profile_columns 幂等补列，不影响既有账号。
-    - gender / birthday / location 为「个人资料」三字段，**只在个人空间展示给本人**：
-      站内没有公开用户主页，任何页面都不会把这三项展示给别人；gender 取值见
+    - gender / birthday / location 为「个人资料」三字段，**永不对外公开**：只在本人
+      页面展示，公开主页（/users/<username>）也不会输出这三项；gender 取值见
       crud.GENDER_LABELS（NULL = 保密未填），birthday 只存日期不含时间，
       星座与年龄由 crud.zodiac_sign / crud.age_from_birthday 现算，不落库。
+    - 公开主页与隐私开关（迁移见 alembic/versions/0003_ugc_community.py）：
+      profile_public 控制别人能否访问公开主页总开关；show_bio_public /
+      show_collections_public / show_reviews_public 分别控制简介、作品收藏与标注、
+      评价是否对外可见。邮箱、手机、浏览记录永不进入公开主页。
     - phone / phone_bound_at 为「绑定手机」（账号与安全页）：
       * phone 只在**验证码校验通过之后**才落库，因此「有值」就等于「已验证」，
         不需要额外的 phone_verified 标志位；NULL 表示未绑定；
@@ -663,6 +674,26 @@ class User(Base):
     llm_api_key: Mapped[str | None] = mapped_column(String(200), nullable=True)
     llm_base_url: Mapped[str | None] = mapped_column(String(200), nullable=True)
     llm_model: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    # --- 社区公开主页隐私开关与 UGC 禁言（Alembic 0003） ---
+    profile_public: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="1"
+    )
+    show_bio_public: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="1"
+    )
+    show_collections_public: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="1"
+    )
+    show_reviews_public: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="1"
+    )
+    # UGC 发言禁言截止时间：NULL 或 <= 当前时间表示正常；9999-12-31 表示永久禁言。
+    # 到期无需定时任务清理，写入评价/评论前实时比较时间自动失效。
+    muted_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # 浏览记录暂停开关：True 时打开作品详情页不再写入 content_view_history（已有记录保留）。
+    pause_view_history: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="0"
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.now)
 
 
@@ -735,6 +766,13 @@ class ContentFavorite(Base):
     __table_args__ = (
         UniqueConstraint("user_id", "content_id", name="uq_content_favorites_user_content"),
         Index("ix_content_favorites_user", "user_id"),
+        # 个人空间默认列表：按用户 + 仍在名单 + 收藏时间倒序，覆盖计数与排序（Alembic 0004）。
+        Index(
+            "ix_content_favorites_user_active_created",
+            "user_id",
+            "favorited",
+            "created_at",
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -765,6 +803,8 @@ class ArticleFavorite(Base):
         UniqueConstraint("user_id", "article_id", name="uq_article_favorites_user_article"),
         Index("ix_article_favorites_user", "user_id"),
         Index("ix_article_favorites_article", "article_id"),
+        # 个人空间资讯收藏按收藏时间倒序（Alembic 0004）。
+        Index("ix_article_favorites_user_created", "user_id", "created_at"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -787,6 +827,8 @@ class ContentViewHistory(Base):
     __table_args__ = (
         UniqueConstraint("user_id", "content_id", name="uq_content_view_history_user_content"),
         Index("ix_content_view_history_user", "user_id"),
+        # 个人空间浏览记录按浏览时间倒序（Alembic 0004）。
+        Index("ix_content_view_history_user_viewed", "user_id", "viewed_at"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -1562,3 +1604,143 @@ class HomePosterConfig(Base):
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     last_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.now)
+
+
+class ContentReview(Base):
+    """社区作品评价：短评（可带分）与长评（标题 + 正文 + 可带分）。
+
+    - (user_id, content_id, kind) 联合唯一：同一用户对同一作品最多一篇短评和一篇长评，
+      重复提交走「编辑已有评价」，不产生刷屏重帖；
+    - score 为 1–10 整数（与 Bangumi 同尺度），NULL 表示只写文字不打分；
+      只有 moderation_status == 'published' 且 score 非空的行计入 contents.ugc_score；
+    - moderation_status：published（公开）/ pending（先审后发待复核）/ hidden（管理员隐藏）。
+      作者本人在个人空间能看到全部状态与 moderation_note，公开列表只出 published；
+    - 状态列约定不复用 ContentComment.status 的 deleted：用户主动删除评价直接物理删行
+      并级联清理其评论/点赞/未结举报后重算作品站内均分，管理员「隐藏」才走 hidden 留档。
+    """
+
+    __tablename__ = "content_reviews"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id", "content_id", "kind", name="uq_content_reviews_user_content_kind"
+        ),
+        Index("ix_content_reviews_list", "content_id", "kind", "moderation_status", "id"),
+        Index("ix_content_reviews_user_created", "user_id", "created_at"),
+        Index("ix_content_reviews_moderation", "moderation_status", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    content_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    kind: Mapped[str] = mapped_column(String(10), nullable=False)
+    title: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    score: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # 提交/编辑时用户的观看标注快照（seen/unseen/want 等），可空。
+    status: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    like_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    # 已发布回复数冗余计数（随评论审核/删除同步重算）。
+    reply_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    moderation_status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="published", server_default="published"
+    )
+    moderation_note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.now)
+
+
+class ContentComment(Base):
+    """统一评论表（表名 ugc_comments 沿用远端评论 MVP）：作品讨论 / 资讯评论 / 评价回复。
+
+    - target_type 三种取值：
+      * content：作品详情页讨论区（target_id = contents.id）；
+      * article：资讯详情页评论区（target_id = articles.id）；
+      * review：单条评价/长评下方的评论区（target_id = content_reviews.id）；
+    - 两层上限：parent_id 为 NULL 是顶级楼层；回复时 parent_id 指向顶级楼层 id，
+      reply_to_user_id 记录被回复人用于展示「回复 @xxx」，不存三层树，查询一次 IN 批出；
+    - status 沿用远端评论 MVP 四态：published / pending / hidden / deleted；
+      deleted 为软删除，正文在公开展示时替换为 [已删除] 以保留楼内回复上下文。
+    """
+
+    __tablename__ = "ugc_comments"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id", "client_request_id", name="uq_ugc_comments_user_client_req"
+        ),
+        Index("ix_ugc_comments_target_root", "target_type", "target_id", "parent_id", "status"),
+        Index("ix_ugc_comments_parent", "parent_id", "id"),
+        Index("ix_ugc_comments_user_created", "user_id", "created_at"),
+        Index("ix_ugc_comments_status_created", "status", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    target_type: Mapped[str] = mapped_column(String(10), nullable=False)
+    target_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    user_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    parent_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    reply_to_user_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="published", server_default="published"
+    )
+    moderation_note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    like_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    client_request_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.now)
+
+
+class UgcVote(Base):
+    """社区「有用 / 点赞」：评价（review）与评论（comment）共用一张投票表。
+
+    (user_id, target_type, target_id) 唯一，取消即删行；目标表 like_count 由
+    事务内子查询 COUNT 重算，不靠增量加减硬凑，避免并发漂移。
+    """
+
+    __tablename__ = "ugc_votes"
+    __table_args__ = (
+        UniqueConstraint("user_id", "target_type", "target_id", name="uq_ugc_votes_user_target"),
+        Index("ix_ugc_votes_target", "target_type", "target_id"),
+        Index("ix_ugc_votes_user_created", "user_id", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    target_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    target_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.now)
+
+
+class UgcReport(Base):
+    """社区举报队列：对公开状态的评价或评论举报，后台人工处置。
+
+    (reporter_id, target_type, target_id) 唯一：同一用户对同一目标只保留一条有效记录。
+    """
+
+    __tablename__ = "ugc_reports"
+    __table_args__ = (
+        UniqueConstraint(
+            "reporter_id", "target_type", "target_id", name="uq_ugc_reports_reporter_target"
+        ),
+        Index("ix_ugc_reports_status_created", "status", "created_at"),
+        Index("ix_ugc_reports_target", "target_type", "target_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    reporter_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    target_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    target_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    reason: Mapped[str] = mapped_column(String(500), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="pending", server_default="pending"
+    )
+    handled_by: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    handled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    handle_note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.now)

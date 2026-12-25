@@ -53,7 +53,7 @@ class TestRunMigrations:
         engine = make_engine(tmp_path / "fresh.db")
         rev = db_migrate.run_migrations(engine)
 
-        assert rev == db_migrate.head_revision() == "0002"
+        assert rev == db_migrate.head_revision()
         tables = set(inspect(engine).get_table_names())
         # 42 张业务表 + alembic_version
         assert len(tables) == len(Base.metadata.tables) + 1
@@ -93,7 +93,7 @@ class TestRunMigrations:
                 "VALUES (7, 'update', '老作品', 'pending')"
             ))
 
-        assert db_migrate.run_migrations(engine) == "0002"
+        assert db_migrate.run_migrations(engine) == db_migrate.head_revision()
 
         # 历史兜底链补的列与本次新列都在
         assert "image_url" in _columns(engine, "contents")
@@ -105,7 +105,7 @@ class TestRunMigrations:
             sub_status = conn.execute(text("SELECT status FROM content_submissions WHERE id=7")).scalar()
         assert row == ("老作品", "旧简介", None)
         assert sub_status == "pending"
-        assert db_migrate.run_migrations(engine) == "0002"
+        assert db_migrate.run_migrations(engine) == db_migrate.head_revision()
 
     def test_already_ensured_db_without_version_stamps_cleanly(self, tmp_path, make_engine):
         """模拟 local_dev.db 现状：列已提前由 init_db 补齐，但没有 alembic_version。"""
@@ -120,8 +120,8 @@ class TestRunMigrations:
             db.commit()
 
         assert db_migrate.current_revision(engine) is None
-        assert db_migrate.run_migrations(engine) == "0002"
-        assert db_migrate.current_revision(engine) == "0002"
+        assert db_migrate.run_migrations(engine) == db_migrate.head_revision()
+        assert db_migrate.current_revision(engine) == db_migrate.head_revision()
 
         with session_factory() as db:
             content = db.query(Content).one()
@@ -150,7 +150,7 @@ class TestRunMigrations:
             return original_stamp(*args, **kwargs)
 
         monkeypatch.setattr(db_migrate.command, "stamp", _spy_stamp)
-        assert db_migrate.run_migrations(engine) == "0002"
+        assert db_migrate.run_migrations(engine) == db_migrate.head_revision()
         assert calls == []  # 已接入库绝不能重新 stamp
 
     def test_downgrade_0001_and_reupgrade_keeps_data(self, tmp_path, make_engine):
@@ -173,7 +173,7 @@ class TestRunMigrations:
         assert db_migrate.current_revision(engine) == "0001"
 
         # 回到 0001 后走 run_migrations，upgrade 分支把 0002 重新应用回来
-        assert db_migrate.run_migrations(engine) == "0002"
+        assert db_migrate.run_migrations(engine) == db_migrate.head_revision()
         assert "base_snapshot" in _columns(engine, "content_submissions")
         assert "manual_fields" in _columns(engine, "contents")
         with engine.connect() as conn:
@@ -226,7 +226,7 @@ class TestStartupGateAndScript:
         # 不带 --database-url 时默认读 settings.database_url（这里 monkeypatch 环境等价验证）
         engine = build_engine(db_url)
         try:
-            assert db_migrate.current_revision(engine) == "0002"
+            assert db_migrate.current_revision(engine) == db_migrate.head_revision()
         finally:
             engine.dispose()
 
@@ -266,3 +266,31 @@ class TestMigrationLock:
         # 释放锁之后新进程就能正常拿到锁并跑迁移
         db_url = f"sqlite:///{db_file.as_posix()}"
         assert migrate_script.main(["upgrade", "--database-url", db_url]) == 0
+
+
+def test_0003_upgrade_and_downgrade_on_orm_schema(tmp_path, make_engine):
+    """已接入 Alembic 的库从 head 降级回 0002 再升回最新：0003 的新表与新列正确往返。"""
+    from alembic import command
+
+    engine = make_engine(tmp_path / "ugc_0003.db")
+    db_migrate.run_migrations(engine)
+    assert "ugc_comments" in inspect(engine).get_table_names()
+    assert "profile_public" in _columns(engine, "users")
+
+    cfg = db_migrate._alembic_config()
+    with engine.connect() as conn:
+        cfg.attributes["connection"] = conn
+        command.downgrade(cfg, "0002")
+        if conn.in_transaction():
+            conn.commit()
+
+    assert "ugc_comments" not in inspect(engine).get_table_names()
+    assert "content_reviews" not in inspect(engine).get_table_names()
+    assert "profile_public" not in _columns(engine, "users")
+    assert "ugc_score" not in _columns(engine, "contents")
+    assert db_migrate.current_revision(engine) == "0002"
+
+    assert db_migrate.run_migrations(engine) == db_migrate.head_revision()
+    assert "ugc_comments" in inspect(engine).get_table_names()
+    assert "profile_public" in _columns(engine, "users")
+    assert "ugc_score" in _columns(engine, "contents")
