@@ -1,9 +1,13 @@
-"""Playwright E2E 公共夹具：启动隔离临时 SQLite 库的 uvicorn 进程并提供登录辅助。
+"""Playwright E2E 公共夹具与会话管理。
 
-说明：
-- 仅在 `tests/e2e/` 目录下生效；常规 `pytest --ignore=tests/e2e -q` 不需要安装浏览器。
-- 数据库与外网请求均已隔离（`BANGUMI_META_ON_DEMAND=false`、
-  `ARTICLE_IMAGE_DOWNLOAD_ENABLED=false`），不会污染本地 `data/*.db`。
+架构设计：
+- `live_server`（session 级）：在空闲端口与隔离临时 SQLite 库启动完整 FastAPI 服务，
+  自动执行 `crud.init_db(engine)` 并创建 `auth_admin` / `auth_user` 角色账号；
+  禁用外网按需抓取（`BANGUMI_META_ON_DEMAND=false`、`ARTICLE_IMAGE_DOWNLOAD_ENABLED=false`）。
+- `admin_storage_state` / `user_storage_state`（session 级）：各角色仅通过真实 `/login`
+  表单登录一次，生成 Playwright `storage_state` 供所有用例复用，兼具真实性与执行速度。
+- `admin_page` / `user_page`（function 级）：基于对应角色 `storage_state` 创建独立
+  BrowserContext 与 Page，用例间完全隔离且自动校验零未捕获 JS 异常与零同源 console.error。
 """
 
 from __future__ import annotations
@@ -14,16 +18,24 @@ import subprocess
 import sys
 import time
 from collections.abc import Generator
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.error import URLError
 from urllib.request import urlopen
 
 import pytest
-from playwright.sync_api import Page
+from playwright.sync_api import Browser, BrowserContext, ConsoleMessage, Page
 
 from tests.auth_helpers import ADMIN_PASSWORD, ADMIN_USERNAME, USER_PASSWORD, USER_USERNAME
+from tests.e2e.pages.auth_page import LoginPage
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+@dataclass(frozen=True)
+class LiveServerInfo:
+    base_url: str
+    db_path: Path
 
 
 def _pick_free_port() -> int:
@@ -46,10 +58,52 @@ def _wait_for_server(url: str, *, timeout: float = 20.0) -> None:
     raise RuntimeError(f"E2E 服务启动超时：{url}（最后错误：{last_err}）")
 
 
+def _attach_error_collectors(page: Page, base_url: str) -> list[str]:
+    """收集页面未捕获 JS 异常与同源 console.error。"""
+    errors: list[str] = []
+
+    def _on_pageerror(err: Exception) -> None:
+        errors.append(f"[pageerror] {err}")
+
+    def _on_console(msg: ConsoleMessage) -> None:
+        if msg.type != "error":
+            return
+        location_url = (msg.location or {}).get("url", "")
+        # 仅断言同源错误；离线模式下允许外链图片/字体等第三方资源告警。
+        if location_url and not location_url.startswith(base_url):
+            return
+        errors.append(f"[console.error] {msg.text}")
+
+    page.on("pageerror", _on_pageerror)
+    page.on("console", _on_console)
+    return errors
+
+
+def _build_storage_state(
+    browser: Browser,
+    base_url: str,
+    context_args: dict,
+    out_path: Path,
+    username: str,
+    password: str,
+) -> Path:
+    ctx = browser.new_context(**context_args)
+    try:
+        page = ctx.new_page()
+        login_page = LoginPage(page, base_url)
+        login_page.open()
+        login_page.login(username, password)
+        page.wait_for_url(lambda url: not url.rstrip("/").endswith("/login"))
+        ctx.storage_state(path=str(out_path))
+        return out_path
+    finally:
+        ctx.close()
+
+
 @pytest.fixture(scope="session")
-def live_server(tmp_path_factory: pytest.TempPathFactory) -> Generator[str, None, None]:
-    """在独立端口和临时 SQLite 库上启动完整 FastAPI 应用。"""
-    db_path = tmp_path_factory.mktemp("e2e") / "e2e.db"
+def live_server_info(tmp_path_factory: pytest.TempPathFactory) -> Generator[LiveServerInfo, None, None]:
+    """在独立端口与临时 SQLite 库上启动 uvicorn。"""
+    db_path = tmp_path_factory.mktemp("e2e_db") / "e2e.db"
     port = _pick_free_port()
     base_url = f"http://127.0.0.1:{port}"
 
@@ -63,7 +117,6 @@ def live_server(tmp_path_factory: pytest.TempPathFactory) -> Generator[str, None
         }
     )
 
-    # 先在独立子进程中建表并写入 auth_admin / auth_user 账号，避免与当前进程 engine 混淆。
     seed_code = (
         "from app import crud;"
         "from app.database import SessionLocal, engine;"
@@ -105,7 +158,7 @@ def live_server(tmp_path_factory: pytest.TempPathFactory) -> Generator[str, None
                 output = proc.stdout.read()
                 raise RuntimeError(f"uvicorn 提前退出，输出：\n{output}")
             raise
-        yield base_url
+        yield LiveServerInfo(base_url=base_url, db_path=db_path)
     finally:
         proc.terminate()
         try:
@@ -116,8 +169,12 @@ def live_server(tmp_path_factory: pytest.TempPathFactory) -> Generator[str, None
 
 
 @pytest.fixture(scope="session")
+def live_server(live_server_info: LiveServerInfo) -> str:
+    return live_server_info.base_url
+
+
+@pytest.fixture(scope="session")
 def browser_context_args(browser_context_args: dict) -> dict:
-    """统一桌面视口与中文区域设置。"""
     return {
         **browser_context_args,
         "viewport": {"width": 1280, "height": 800},
@@ -125,22 +182,103 @@ def browser_context_args(browser_context_args: dict) -> dict:
     }
 
 
+@pytest.fixture(scope="session")
+def admin_storage_state(
+    browser: Browser,
+    live_server: str,
+    browser_context_args: dict,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Path:
+    state_path = tmp_path_factory.mktemp("e2e_auth") / "admin.json"
+    return _build_storage_state(
+        browser, live_server, browser_context_args, state_path, ADMIN_USERNAME, ADMIN_PASSWORD
+    )
+
+
+@pytest.fixture(scope="session")
+def user_storage_state(
+    browser: Browser,
+    live_server: str,
+    browser_context_args: dict,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Path:
+    state_path = tmp_path_factory.mktemp("e2e_auth") / "user.json"
+    return _build_storage_state(
+        browser, live_server, browser_context_args, state_path, USER_USERNAME, USER_PASSWORD
+    )
+
+
 @pytest.fixture()
-def page_errors(page: Page) -> Generator[list[str], None, None]:
-    """收集页面未捕获 JS 异常，用例结束时断言为零。"""
-    errors: list[str] = []
-    page.on("pageerror", lambda err: errors.append(str(err)))
+def page_errors(page: Page, live_server: str) -> Generator[list[str], None, None]:
+    """针对匿名默认 `page` 夹具的 JS/控制台错误断言。"""
+    errors = _attach_error_collectors(page, live_server)
     yield errors
-    assert not errors, f"检测到未捕获 JS 异常：{errors}"
+    assert not errors, f"检测到页面异常：{errors}"
 
 
-def login_via_ui(page: Page, base_url: str, username: str, password: str) -> None:
-    """通过真实登录表单提交并等待离开 /login。"""
-    page.goto(f"{base_url}/login")
-    page.locator("#login-username").fill(username)
-    page.locator("#login-password").fill(password)
-    page.locator("button.auth-submit[type='submit']").click()
-    page.wait_for_url(lambda url: not url.rstrip("/").endswith("/login"))
+@pytest.fixture()
+def admin_page(
+    browser: Browser,
+    live_server: str,
+    browser_context_args: dict,
+    admin_storage_state: Path,
+) -> Generator[Page, None, None]:
+    """已登录管理员身份的独立页面，自动校验零 JS 异常。"""
+    ctx: BrowserContext = browser.new_context(
+        **browser_context_args,
+        storage_state=str(admin_storage_state),
+    )
+    page = ctx.new_page()
+    errors = _attach_error_collectors(page, live_server)
+    try:
+        yield page
+    finally:
+        ctx.close()
+    assert not errors, f"管理员页面检测到异常：{errors}"
+
+
+@pytest.fixture()
+def user_page(
+    browser: Browser,
+    live_server: str,
+    browser_context_args: dict,
+    user_storage_state: Path,
+) -> Generator[Page, None, None]:
+    """已登录普通用户身份的独立页面，自动校验零 JS 异常。"""
+    ctx: BrowserContext = browser.new_context(
+        **browser_context_args,
+        storage_state=str(user_storage_state),
+    )
+    page = ctx.new_page()
+    errors = _attach_error_collectors(page, live_server)
+    try:
+        yield page
+    finally:
+        ctx.close()
+    assert not errors, f"普通用户页面检测到异常：{errors}"
+
+
+def seed_disposable_content(db_path: Path, *, title: str, content_type: str = "anime") -> int:
+    """向 E2E 隔离库写入一条一次性作品记录，并返回其 ID（供真实删除链路验证）。"""
+    code = (
+        "from sqlalchemy import create_engine;"
+        "from sqlalchemy.orm import sessionmaker;"
+        "from app import models;"
+        f"eng = create_engine('sqlite:///{db_path.as_posix()}');"
+        "Session = sessionmaker(bind=eng);"
+        "db = Session();"
+        f"item = models.Content(title={title!r}, type={content_type!r}, rating=8.0, summary='E2E disposable item');"
+        "db.add(item); db.commit(); db.refresh(item);"
+        "print(item.id); db.close()"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=str(REPO_ROOT),
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return int(result.stdout.strip().splitlines()[-1])
 
 
 __all__ = [
@@ -148,5 +286,6 @@ __all__ = [
     "ADMIN_USERNAME",
     "USER_PASSWORD",
     "USER_USERNAME",
-    "login_via_ui",
+    "LiveServerInfo",
+    "seed_disposable_content",
 ]
