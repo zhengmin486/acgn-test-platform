@@ -58,7 +58,7 @@ def test_user_submit_then_admin_approve_appears_in_contents(
 
     admin_detail = SubmissionDetailPage(admin_page, live_server)
     admin_detail.approve(note="E2E 审核通过")
-    expect(admin_detail.success_alert).to_contain_text("已处理该作品申请")
+    expect(admin_detail.success_alert).to_contain_text("本次新处理 1 条作品申请")
     expect(admin_page.get_by_text("已入库作品")).to_be_visible()
 
     contents_page = ContentsPage(user_page, live_server)
@@ -125,8 +125,10 @@ def test_bulk_reject_syncs_selected_ids(
     expect(admin_list.bulk_reject_button).to_be_enabled()
     admin_list.bulk_reject_note.fill("E2E 批量驳回同步验证")
     admin_list.bulk_reject_button.click()
+    admin_list.confirm_action()
     admin_page.wait_for_load_state("domcontentloaded")
     expect(admin_list.success_alert).to_be_visible()
+    expect(admin_list.success_alert).to_contain_text("本次新处理 2 条作品申请")
 
     admin_list.open(status="rejected")
     for sid in submission_ids:
