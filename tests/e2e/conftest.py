@@ -68,14 +68,26 @@ def _attach_error_collectors(page: Page, base_url: str) -> list[str]:
     def _on_console(msg: ConsoleMessage) -> None:
         if msg.type != "error":
             return
+        # Chromium 会把 HTTP 4xx 资源响应也打印成 console.error；登录失败的
+        # 400 与 RBAC 预期的 403 是业务响应，不是页面 JS 异常。
+        # 5xx 由 response 监听器单独收集，避免把正常的 4xx 误报为前端故障。
+        if msg.text.startswith("Failed to load resource: the server responded with a status of"):
+            return
         location_url = (msg.location or {}).get("url", "")
-        # 仅断言同源错误；离线模式下允许外链图片/字体等第三方资源告警。
+        # 仅断言同源脚本的 console.error；允许离线模式下第三方资源告警。
         if location_url and not location_url.startswith(base_url):
             return
         errors.append(f"[console.error] {msg.text}")
 
+    def _on_response(response) -> None:
+        if response.status < 500:
+            return
+        if response.url.startswith(base_url):
+            errors.append(f"[http {response.status}] {response.request.method} {response.url}")
+
     page.on("pageerror", _on_pageerror)
     page.on("console", _on_console)
+    page.on("response", _on_response)
     return errors
 
 
