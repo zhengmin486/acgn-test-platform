@@ -59,7 +59,8 @@ def test_user_submit_then_admin_approve_appears_in_contents(
     admin_detail = SubmissionDetailPage(admin_page, live_server)
     admin_detail.approve(note="E2E 审核通过")
     expect(admin_detail.success_alert).to_contain_text("本次新处理 1 条作品申请")
-    expect(admin_page.get_by_text("已入库作品")).to_be_visible()
+    admin_list.open(status="approved")
+    expect(admin_list.detail_link_by_id(submission_id)).to_be_visible()
 
     contents_page = ContentsPage(user_page, live_server)
     contents_page.open()
