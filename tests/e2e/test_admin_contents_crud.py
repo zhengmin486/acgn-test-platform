@@ -62,13 +62,25 @@ def test_admin_contents_filter_and_ajax_delete_end_to_end(
 
     initial_total = int(admin_contents.total_badge.inner_text())
 
-    # 触发单条删除，接管确认弹窗（兼容 Bootstrap Modal 与原生 dialog）
-    admin_page.on("dialog", lambda dialog: dialog.accept())
+    # 触发单条删除。确认弹窗带 Bootstrap 过渡动画，不能在 click 后立即
+    # 查询 .modal.show（此时可能尚未进入 show 状态），应等待真实弹窗可见。
     target_row.locator('button[type="submit"]').click()
+    confirm_modal = admin_page.locator("#app-confirm-modal")
+    expect(confirm_modal).to_be_visible()
+    confirm_button = admin_page.locator("#app-confirm-ok")
+    expect(confirm_button).to_be_enabled()
 
-    modal_confirm = admin_page.locator(".modal.show button.btn-danger, .modal.show [data-confirm-accept]")
-    if modal_confirm.count() > 0 and modal_confirm.first.is_visible():
-        modal_confirm.first.click()
+    # 确认后等待真实 POST 请求完成，确保测试覆盖 AJAX 删除请求而非仅检查 UI。
+    with admin_page.expect_response(
+        lambda response: response.request.method == "POST"
+        and response.url.rstrip("/").endswith("/manage/contents/delete")
+    ) as delete_response:
+        confirm_button.click()
+
+    assert delete_response.value.status < 400, (
+        f"删除请求失败：HTTP {delete_response.value.status}，"
+        f"URL={delete_response.value.url}"
+    )
 
     # 断言 DOM 行被无刷新移除、总数扣减 1
     expect(target_row).to_have_count(0)
