@@ -77,6 +77,11 @@ def _attach_error_collectors(page: Page, base_url: str) -> list[str]:
         # 仅断言同源脚本的 console.error；允许离线模式下第三方资源告警。
         if location_url and not location_url.startswith(base_url):
             return
+        # Chromium 会把预期的 HTTP 4xx 导航/表单响应也打印成通用资源加载错误；
+        # 这不是页面 JavaScript console.error。HTTP 状态由对应测试显式断言，
+        # 未捕获脚本异常仍由 pageerror 收集。
+        if msg.text.startswith("Failed to load resource: the server responded with a status of "):
+            return
         errors.append(f"[console.error] {msg.text}")
 
     def _on_response(response) -> None:
