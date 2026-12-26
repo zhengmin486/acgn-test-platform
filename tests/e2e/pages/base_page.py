@@ -1,8 +1,8 @@
-"""公共页面基类：导航栏、用户菜单、桌面/移动端搜索与登出动作。"""
+"""公共页面基类：导航栏、用户菜单、桌面/移动端搜索、确认弹窗与登出动作。"""
 
 from __future__ import annotations
 
-from playwright.sync_api import Locator, Page, Response
+from playwright.sync_api import Locator, Page, Response, expect
 
 
 class BasePage:
@@ -42,6 +42,14 @@ class BasePage:
     def mobile_search_input(self) -> Locator:
         return self.page.locator("#nav-q-m")
 
+    @property
+    def confirm_dialog(self) -> Locator:
+        return self.page.locator("#app-confirm-modal")
+
+    @property
+    def confirm_ok_button(self) -> Locator:
+        return self.page.locator("#app-confirm-ok")
+
     def goto(self, path: str) -> Response | None:
         return self.page.goto(f"{self.base_url}{path}")
 
@@ -66,3 +74,9 @@ class BasePage:
         self.mobile_search_input.fill(keyword)
         self.mobile_search_input.press("Enter")
         self.page.wait_for_url(lambda url: "/contents" in url)
+
+    def confirm_action(self) -> None:
+        """等待站内 `#app-confirm-modal` 过渡完成并点击确认按钮。"""
+        expect(self.confirm_dialog).to_be_visible()
+        expect(self.confirm_ok_button).to_be_enabled()
+        self.confirm_ok_button.click()
