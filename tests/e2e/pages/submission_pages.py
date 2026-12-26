@@ -30,7 +30,7 @@ class SubmissionFormPage(BasePage):
         return self.page.locator("#sub-year")
 
     @property
-    def media_input(self) -> Locator:
+    def media_select(self) -> Locator:
         return self.page.locator("#sub-media")
 
     @property
@@ -38,7 +38,7 @@ class SubmissionFormPage(BasePage):
         return self.page.locator("#sub-episodes")
 
     @property
-    def source_material_input(self) -> Locator:
+    def source_material_select(self) -> Locator:
         return self.page.locator("#sub-source-material")
 
     @property
@@ -79,17 +79,17 @@ class SubmissionFormPage(BasePage):
         source_url: str = "",
         tags: str = "",
     ) -> int | None:
-        """填写并提交新建作品申请，成功跳转到 `/submissions/{id}` 时返回申请 ID。"""
+        """填写并提交新建作品申请，成功跳转到 `/me?tab=submissions&submitted=create` 后按标题提取申请 ID。"""
         self.title_input.fill(title)
         self.type_select.select_option(content_type)
         if year:
             self.year_input.fill(year)
         if media:
-            self.media_input.fill(media)
+            self.media_select.select_option(media)
         if episodes:
             self.episodes_input.fill(episodes)
         if source_material:
-            self.source_material_input.fill(source_material)
+            self.source_material_select.select_option(source_material)
         self.summary_input.fill(summary)
         if reason:
             self.reason_input.fill(reason)
@@ -98,8 +98,12 @@ class SubmissionFormPage(BasePage):
         if tags:
             self.tags_input.fill(tags)
         self.submit_button.click()
-        self.page.wait_for_load_state("domcontentloaded")
-        match = re.search(r"/submissions/(\d+)", self.page.url)
+        self.page.wait_for_url(lambda url: "/me" in url and "tab=submissions" in url)
+
+        link = self.page.locator('a[href^="/submissions/"]', has_text=title).first
+        link.wait_for(state="visible")
+        href = link.get_attribute("href") or ""
+        match = re.search(r"/submissions/(\d+)", href)
         return int(match.group(1)) if match else None
 
 

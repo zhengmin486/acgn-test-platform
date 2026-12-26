@@ -1,8 +1,9 @@
 """作品投稿与管理员审核完整业务流 E2E 测试。
 
 覆盖：
-1. 普通用户通过 `/submit` 提交新作品 → 跳至 `/submissions/{id}` 待审核态 → 管理员审核通过 → 出现在 `/contents`。
-2. 普通用户提交新作品 → 管理员填写驳回原因驳回 → 列表流转至 `rejected` 且详情页可见驳回说明。
+1. 普通用户通过 `/submit` 提交新作品 → 跳至 `/me?tab=submissions&submitted=create` 提取申请 ID →
+   查看 `/submissions/{id}` 待审核态 → 管理员审核通过 → 出现在 `/contents`。
+2. 普通用户提交漫画作品（`comic`）→ 管理员填写驳回原因驳回 → 列表流转至 `rejected` 且详情页可见驳回说明。
 3. 后台批量驳回表单 JS 同步验证：多选后提交 `#bulk-reject` 会动态同步选中 ID。
 """
 
@@ -42,9 +43,11 @@ def test_user_submit_then_admin_approve_appears_in_contents(
         reason="E2E 流程测试数据",
         tags="E2E测试",
     )
-    assert submission_id is not None, f"提交后未跳转到申请详情页，当前 URL：{user_page.url}"
+    assert submission_id is not None, f"提交后未在 /me?tab=submissions 找到申请链接，当前 URL：{user_page.url}"
+    expect(user_page.locator(".alert.alert-success")).to_contain_text("新增作品申请已提交")
 
     user_detail = SubmissionDetailPage(user_page, live_server)
+    user_detail.open(submission_id)
     expect(user_detail.heading).to_contain_text(f"作品申请 #{submission_id}")
     expect(user_page.locator(".badge", has_text="待审核").first).to_be_visible()
 
@@ -77,9 +80,9 @@ def test_user_submit_then_admin_reject_with_note(
     submission_id = form_page.submit_new_work(
         title=title,
         summary="E2E 自动化验证：管理员驳回并留存审核说明。",
-        content_type="manga",
+        content_type="comic",
     )
-    assert submission_id is not None, f"提交后未跳转到申请详情页，当前 URL：{user_page.url}"
+    assert submission_id is not None, f"提交后未在 /me?tab=submissions 找到申请链接，当前 URL：{user_page.url}"
 
     admin_list = AdminSubmissionsPage(admin_page, live_server)
     admin_list.open(status="pending")
@@ -109,7 +112,7 @@ def test_bulk_reject_syncs_selected_ids(
             summary="用于验证 #bulk-reject 多选隐藏域同步。",
             content_type="novel",
         )
-        assert sid is not None, f"第 {index} 条投稿失败，URL：{user_page.url}"
+        assert sid is not None, f"第 {index} 条投稿未在 /me?tab=submissions 找到申请链接，URL：{user_page.url}"
         submission_ids.append(sid)
 
     admin_list = AdminSubmissionsPage(admin_page, live_server)
