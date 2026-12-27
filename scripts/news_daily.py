@@ -545,6 +545,30 @@ def _build_body(candidate: NewsCandidate, *, translated: bool) -> str:
     return body
 
 
+def _resolve_translate_backend():
+    """按 NEWS_TRANSLATE_BACKEND 选择日文翻译后端（分级路由开关）。
+
+    cloud（默认）保持历史行为；local 走本地 CT2 int8 短命容器（失败条目
+    若配了云端 Key 再补翻）；auto 在本地不可用时回退云端；off 关闭翻译。
+    本地后端模块按需导入，容器未部署时不影响 cloud 路径与单测。
+    """
+    backend = (settings.news_translate_backend or "cloud").strip().lower()
+    if backend == "off":
+        return None
+    if backend in ("local", "auto"):
+        try:
+            from scripts.translator import news_local_translate as local_backend
+
+            if local_backend.local_available():
+                return local_backend.translate_texts
+        except (ImportError, OSError, ValueError):
+            pass
+        if backend == "local":
+            # 显式指定 local 但本地容器未就绪：不静默退回云端（避免意外费用）
+            return None
+    return news_llm.translate_texts if news_llm.translate_available() else None
+
+
 def _translate_candidates(
     candidates: list[NewsCandidate], *, translate
 ) -> list[NewsCandidate]:
@@ -665,9 +689,9 @@ def run_import_daily(
             rest(detail_sleep)
         return text
 
-    can_translate = translate is not None or news_llm.translate_available()
-    if translate is None and can_translate:
-        translate = news_llm.translate_texts
+    if translate is None:
+        translate = _resolve_translate_backend()
+    can_translate = translate is not None
 
     db = session_factory()
     pending: list[Article] = []  # 本轮新写入的文章，收尾统一做标签识别

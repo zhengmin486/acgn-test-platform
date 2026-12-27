@@ -264,6 +264,12 @@ class Settings(BaseSettings):
     news_llm_api_key: str = ""
     news_llm_model: str = ""
     news_translate_timeout: float = 60.0
+    # 日文源翻译后端（分级路由开关，见 scripts/translator/）：
+    #   cloud（默认） —— 仅云端 API，维持历史行为；
+    #   local         —— 本地 CT2 int8 短命容器优先，失败条目再交云端补翻；
+    #   auto          —— 本地可用走 local，否则回退 cloud；
+    #   off           —— 关闭翻译，日文源按原文入库。
+    news_translate_backend: str = "cloud"
 
     # ---------- 成人内容展示（不是年龄验证 / 分级） ----------
     # 全局「隐藏成人内容」开关：开启时，标记 is_adult 的资讯在展示层隐藏头图与露骨摘要，

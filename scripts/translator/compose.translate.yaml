@@ -1,0 +1,24 @@
+# 日→中离线翻译：短命容器限额模板（议题 #6 定案）
+#
+# 不常驻：批跑/压测时用 `docker run --rm` 拉起（见 run_batch.sh），
+# 这份 compose 供「一次性批量翻译」或本地复现时参考，执行完 `docker compose down` 销毁。
+#
+# 关键限额（2C2G 纯 CPU）：
+#   --memory=512m --memory-swap=512m  swap 与 memory 同值 = 不给溢出空间，
+#   防止翻译峰值溢入宿主机 Swap 拖垮主站；--cpus=1.0 限制单核；--network=none 断网。
+#   模型权重 :ro 只读挂载，容器不碰 SQLite，全程通过 JSONL 与主站解耦。
+services:
+  translate:
+    build: .
+    image: acgn-ja-zh-ct2:int8
+    network_mode: none
+    cpus: 1.0
+    mem_limit: 512m
+    memswap_limit: 512m
+    volumes:
+      - ${CT2_MODEL_DIR:-/opt/acgn-translate/model}:/model:ro
+      - ${CT2_WORK_DIR:-/opt/acgn-translate/work}:/work:rw
+    environment:
+      CT2_CONCURRENCY: "1"
+      CT2_TERMS_PATH: /work/terms.json
+    entrypoint: ["python3", "/app/infer.py"]
