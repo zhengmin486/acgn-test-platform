@@ -24,6 +24,8 @@
     <dt class="col-sm-3">执行时间</dt>
     <dd class="col-sm-9">{{ run.created_at.strftime('%Y-%m-%d %H:%M:%S') }}</dd>
     {% if run.error %}<dt class="col-sm-3">错误摘要</dt><dd class="col-sm-9"><code>{{ run.error }}</code></dd>{% endif %}
+    {% if run.response_excerpt %}<dt class="col-sm-3">断言取值</dt><dd class="col-sm-9"><code>{{ run.response_excerpt }}</code></dd>{% endif %}
+    {% if run.retries %}<dt class="col-sm-3">失败复跑</dt><dd class="col-sm-9 text-muted small">同批复跑 2 次的结果已记录，不覆盖首次判定、不计入通过率</dd>{% endif %}
 </dl>
     </div>
 </div>

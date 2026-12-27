@@ -5,7 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
-from app import crud, runner
+from app import batch_runner, crud, runner
 from app.database import get_db
 from app.schemas import TestCaseCreate
 
@@ -95,6 +95,20 @@ def run_batch_endpoint(db: DbSession) -> dict:
     return runner.run_batch(db).as_dict()
 
 
+@router.post("/api/batches/async", status_code=202)
+def run_batch_async_endpoint(db: DbSession) -> dict:
+    """后台异步执行一批，立即返回批次号与查询进度的地址；已有批次在跑返回 409。"""
+    try:
+        batch = batch_runner.start_batch_async(db)
+    except batch_runner.BatchAlreadyRunning as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {
+        "batch_id": batch.id,
+        "status": batch.status,
+        "status_url": f"/api/batches/{batch.id}/status",
+    }
+
+
 @router.get("/api/batches")
 def list_batches(db: DbSession) -> dict:
     """批次列表（最新在前）。"""
@@ -109,6 +123,15 @@ def get_batch(batch_id: int, db: DbSession) -> dict:
     if batch is None:
         raise HTTPException(status_code=404, detail=f"执行批次不存在: id={batch_id}")
     return batch.as_dict()
+
+
+@router.get("/api/batches/{batch_id}/status")
+def batch_status_endpoint(batch_id: int, db: DbSession) -> dict:
+    """批次进度（供页面轮询）；不存在返回 404。"""
+    status = batch_runner.batch_status(db, batch_id)
+    if status is None:
+        raise HTTPException(status_code=404, detail=f"执行批次不存在: id={batch_id}")
+    return status
 
 
 @router.get("/api/batches/{batch_id}/regression")

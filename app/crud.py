@@ -8121,6 +8121,9 @@ def create_case(db: Session, data: TestCaseCreate, source: str = CASE_SOURCE_MAN
         identity=identity,
         case_status=case_status,
         expect_range=expect_range,
+        assert_field=data.assert_field,
+        assert_op=data.assert_op,
+        assert_value=data.assert_value,
     )
     db.add(case)
     db.commit()
@@ -8135,6 +8138,9 @@ def update_case(db: Session, case: TestCase, data: TestCaseCreate) -> TestCase:
     case.path = data.path
     case.expected_status = data.expected_status
     case.enabled = data.enabled
+    case.assert_field = data.assert_field
+    case.assert_op = data.assert_op
+    case.assert_value = data.assert_value
     db.commit()
     db.refresh(case)
     return case

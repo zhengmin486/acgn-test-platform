@@ -15,17 +15,24 @@ import json
 import os
 import platform
 import subprocess
-import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FuturesTimeoutError
 from datetime import datetime
 
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from app import case_samples, crud
+from app import case_assertions, case_samples, crud
 from app.auth import SESSION_COOKIE
 from app.config import settings
-from app.models import CASE_SET_SCHEMA, ExecutionBatch, ExecutionRecord, TestCase, batch_pass_rate
+from app.models import (
+    CASE_SET_SCHEMA,
+    ExecutionBatch,
+    ExecutionRecord,
+    TestCase,
+    batch_pass_rate,
+)
 from app.security import create_session_token
 
 _MAX_ERROR_CHARS = 200
@@ -38,6 +45,10 @@ ERR_APP = "应用异常:"
 ERR_REQUEST = "请求异常:"
 ERR_PATH = "路径不合法:"
 ERR_TOOL = "工具异常:"
+# 0005：断言不符归 Automation/Product 需看具体原因，统一先归 Product Bug；
+# 执行超时归 To Investigate（可能是负载，也可能是死循环，不猜根因）。
+ERR_ASSERT = "断言不符:"
+ERR_TIMEOUT = "执行超时:"
 
 IDENTITY_ANON = "anon"
 IDENTITY_STAFF = "staff"
@@ -104,13 +115,14 @@ def prepare_identities(db: Session) -> dict[str, dict]:
 
     def _pick(pool):
         if not pool:
-            return {"available": False, "token": None}
+            return {"available": False, "token": None, "username": None}
         account = max(pool, key=lambda u: crud.role_rank(u.role))
         return {"available": True,
-                "token": create_session_token(account.id, settings.auth_secret_key)}
+                "token": create_session_token(account.id, settings.auth_secret_key),
+                "username": account.username}
 
     return {
-        IDENTITY_ANON: {"available": True, "token": None},
+        IDENTITY_ANON: {"available": True, "token": None, "username": None},
         IDENTITY_STAFF: _pick(staff_pool),
         IDENTITY_OWNER: _pick(owner_pool),
     }
@@ -140,6 +152,14 @@ def resolve_sample_path(
         session = sessions.get(identity) or {}
         if not session.get("available"):
             return None, "identity_unavailable", f"取样本需要 {identity} 身份，但该身份不可用"
+        # 特殊样本源：直接用预解析身份自带的账号名（如 /users/{username}），
+        # 不写死具体用户名，线上与测试库各自用自己的账号。
+        if param.get("special") == "staff_username":
+            username = session.get("username")
+            if not username:
+                return None, "missing_sample", "取样本身份没有关联用户名"
+            values[name] = username
+            continue
         try:
             response = client_for(identity, session.get("token")).request(
                 "GET", param["source_path"], params=param.get("query") or {})
@@ -188,34 +208,72 @@ def _classify_status(case: TestCase, actual: int) -> tuple[bool, str | None, str
     return False, f"{ERR_STATUS} 实际状态码 {actual} 与预期 {case.expected_status} 不一致", "fail"
 
 
+def _send_request(case: TestCase, request_path: str, identity: str,
+                  token: str | None):
+    """真正发一次请求，返回响应对象；供超时看门狗包在独立线程里执行。"""
+    return client_for(identity, token).request(case.method, request_path)
+
+
 def _execute_once(case: TestCase, request_path: str, identity: str,
-                  token: str | None) -> tuple[int | None, bool, str | None, str, float]:
+                  token: str | None, *, out: dict | None = None
+                  ) -> tuple[int | None, bool, str | None, str, float]:
     """发一次请求并按判定口径归类，返回 (实际码, 通过, 错误, outcome, 耗时ms)。
 
     首次执行与第 4 步的复跑共用这一函数，保证两次判定口径完全一致；
     它不改任何记录，纯发请求 —— 复跑结果由调用方写进 `retries` 数组。
+
+    0005 增强：
+    - 超时看门狗：TestClient 无原生 timeout，用独立线程 + result(timeout) 兜底；
+      超时记失败并继续，不拖死整批。
+    - 响应体断言：状态码判定通过后才执行；结果经 `out` 回传摘录（默认不传，
+      完全兼容既有的 monkeypatch 与历史状态码用例）。
     """
     started = time.perf_counter()
     actual: int | None = None
     passed = False
     error: str | None = None
     outcome = "fail"  # 默认失败；只有判定通过/跳转才改写
+    excerpt: str | None = None
     if not _is_local_path(request_path):
         error = f"{ERR_PATH} 仅允许本站本地路径，未发送请求"
     else:
+        timeout = max(1, settings.testcase_exec_timeout_seconds)
+        pool = ThreadPoolExecutor(max_workers=1)
         try:
-            response = client_for(identity, token).request(
-                case.method, request_path)
-            actual = response.status_code
-            # 5xx 一律失败、归 To Investigate（不猜根因）；先于区间判定。
-            if actual is not None and actual >= 500:
-                passed = False
-                error = f"{ERR_SERVER} 服务端返回 {actual}"
+            future = pool.submit(_send_request, case, request_path, identity, token)
+            try:
+                response = future.result(timeout=timeout)
+            except FuturesTimeoutError:
+                error = f"{ERR_TIMEOUT} 执行超过 {timeout}s，已中止等待"
             else:
-                passed, error, outcome = _classify_status(case, actual)
+                actual = response.status_code
+                # 5xx 一律失败、归 To Investigate（不猜根因）；先于区间判定。
+                if actual is not None and actual >= 500:
+                    passed = False
+                    error = f"{ERR_SERVER} 服务端返回 {actual}"
+                else:
+                    passed, error, outcome = _classify_status(case, actual)
+                    # 断言只在状态码通过后做：状态码都不对时不必再读响应体。
+                    if passed and case.assert_field and outcome == "pass":
+                        assert_ok, assert_reason, excerpt = case_assertions.evaluate(
+                            response.text,
+                            case.assert_field,
+                            case.assert_op or "exists",
+                            case.assert_value,
+                            content_type=response.headers.get("content-type", ""),
+                        )
+                        if not assert_ok:
+                            passed = False
+                            outcome = "fail"
+                            error = f"{ERR_ASSERT} {assert_reason}"[:_MAX_ERROR_CHARS]
         except Exception as exc:  # noqa: BLE001 —— 执行器兜底：任何异常都记为失败，绝不误判为通过
             error = f"{ERR_REQUEST} {type(exc).__name__}: {exc}"[:_MAX_ERROR_CHARS]
             passed = False
+        finally:
+            # 正常完成时线程已结束；超时时 wait=False 避免被卡住的线程拖住整批。
+            pool.shutdown(wait=False)
+    if out is not None:
+        out["excerpt"] = excerpt
     return actual, passed, error, outcome, (time.perf_counter() - started) * 1000
 
 
@@ -303,8 +361,11 @@ def run_case(
                 judgment["detail"] = detail
             return None
 
+    # 只给带断言的用例传 out，历史/无断言用例保持 4 参调用，兼容既有 monkeypatch。
+    out: dict = {}
+    exec_kwargs = {"out": out} if case.assert_field else {}
     actual, passed, error, outcome, duration_ms = _execute_once(
-        case, request_path, identity, session.get("token"))
+        case, request_path, identity, session.get("token"), **exec_kwargs)
     retries_json = (_retry_after_failure(case, request_path, identity, session.get("token"))
                     if retry_on_fail and not passed else None)
     record = ExecutionRecord(
@@ -319,6 +380,7 @@ def run_case(
         passed=passed,
         error=error,
         retries=retries_json,
+        response_excerpt=out.get("excerpt"),
     )
     if judgment is not None:
         judgment["outcome"] = outcome
@@ -416,7 +478,7 @@ def _build_case_set(entries: list[dict], eligible_ids: list[int]) -> str:
     }, ensure_ascii=False)
 
 
-def run_batch(db: Session) -> ExecutionBatch:
+def run_batch(db: Session, batch: ExecutionBatch | None = None) -> ExecutionBatch:
     """把全部启用用例作为一批执行；返回带统计的批次。
 
     每条用例独立执行并立即落库：单条失败/异常只影响该条记录，
@@ -426,6 +488,9 @@ def run_batch(db: Session) -> ExecutionBatch:
     二期：额外写 case_set / meta / env。身份在批次开始时一次性解析，
     不可用的身份**不发请求、不降级**，其用例记 not_run / identity_unavailable
     ——这类用例仍在 eligible 里（本该执行），只是没执行，故分母会排除它。
+
+    0005：可传入已创建的 ``batch``（异步调度器先落一条 status=running 的批次），
+    便于后台线程执行并在页面实时看到进度；不传则维持原有同步建批行为。
     """
     # auto 用例的身份跟随路由守卫纠正一次（幂等）：回填默认值是 staff，
     # 但 owner-only 路由用 staff 跑必然 403，不能等用户点「从接口清单生成」才修。
@@ -433,10 +498,11 @@ def run_batch(db: Session) -> ExecutionBatch:
 
     case_discovery.sync_auto_identities(db)
 
-    batch = ExecutionBatch(started_at=datetime.now())
-    db.add(batch)
-    db.commit()
-    db.refresh(batch)
+    if batch is None:
+        batch = ExecutionBatch(started_at=datetime.now(), status="running")
+        db.add(batch)
+        db.commit()
+        db.refresh(batch)
 
     sessions = prepare_identities(db)
     all_cases = crud.list_cases(db)
@@ -485,6 +551,7 @@ def run_batch(db: Session) -> ExecutionBatch:
     batch.passed = passed
     batch.failed = failed
     batch.finished_at = datetime.now()
+    batch.status = "finished"
     batch.meta = _collect_meta(db, sessions)
     batch.env = _collect_env(db)
     batch.case_set = _build_case_set(entries, eligible_ids)

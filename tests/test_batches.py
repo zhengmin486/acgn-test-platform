@@ -354,6 +354,15 @@ def test_batch_page_flow(batch_env):
     assert resp.status_code == 303
     assert resp.headers["location"] == "/batches/1"
 
+    # 页面执行走后台异步：等批次收尾后再看结果页（0005）。
+    import time
+
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        if client.get("/api/batches/1/status").json()["status"] != "running":
+            break
+        time.sleep(0.1)
+
     detail = client.get("/batches/1")
     assert detail.status_code == 200
     assert "批次 #1" in detail.text

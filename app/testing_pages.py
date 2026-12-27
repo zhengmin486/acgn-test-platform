@@ -7,8 +7,9 @@ from fastapi import APIRouter, Form, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import ValidationError
 
-from app import analysis, case_discovery, crud, runner
+from app import analysis, batch_runner, case_assertions, case_discovery, crud, runner
 from app.auth import get_current_user
+from app.config import settings
 from app.page_common import DbSession, render_missing, templates
 from app.schemas import TestCaseCreate
 
@@ -19,7 +20,9 @@ router = APIRouter(tags=["pages"])
 
 
 def _parse_case_form(name: str, method: str, path: str,
-                     expected_status: str, enabled_checked: bool) -> TestCaseCreate:
+                     expected_status: str, enabled_checked: bool,
+                     assert_field: str = "", assert_op: str = "",
+                     assert_value: str = "") -> TestCaseCreate:
     """把表单原始输入转成并校验为用例模型；与 API 共用 TestCaseCreate 规则。"""
     return TestCaseCreate(
         name=name,
@@ -27,6 +30,9 @@ def _parse_case_form(name: str, method: str, path: str,
         path=path,
         expected_status=int(expected_status.strip()),
         enabled=enabled_checked,
+        assert_field=assert_field or None,
+        assert_op=assert_op or None,
+        assert_value=assert_value or None,
     )
 
 
@@ -38,9 +44,13 @@ def _validation_message(exc: ValidationError) -> str:
 
 
 def _form_values(name: str, method: str, path: str,
-                 expected_status: str, enabled: str) -> dict:
+                 expected_status: str, enabled: str,
+                 assert_field: str = "", assert_op: str = "",
+                 assert_value: str = "") -> dict:
     return {"name": name, "method": method, "path": path,
-            "expected_status": expected_status, "enabled": enabled}
+            "expected_status": expected_status, "enabled": enabled,
+            "assert_field": assert_field, "assert_op": assert_op,
+            "assert_value": assert_value}
 
 
 def _filter_cases(cases: list, q: str, method: str, enabled: str) -> list:
@@ -88,6 +98,7 @@ def testcases_page(request: Request, db: DbSession,
         name="testcases.html",
         context={"cases": cases, "all_cases": all_cases, "error": error, "form": {},
                  "filter": _case_filter_view(q, method, enabled),
+                 "assert_ops": case_assertions.ASSERT_OPS,
                  "generated": {"added": added, "updated": updated,
                                "disabled": disabled, "error": generated}},
     )
@@ -97,17 +108,22 @@ def testcases_page(request: Request, db: DbSession,
 def create_case_page(request: Request, db: DbSession,
                      name: str = Form(""), method: str = Form(""),
                      path: str = Form(""), expected_status: str = Form(""),
-                     enabled: str = Form("")):
+                     enabled: str = Form(""),
+                     assert_field: str = Form(""), assert_op: str = Form(""),
+                     assert_value: str = Form("")):
     """表单新建用例；校验失败返回 400 并回显错误与已填内容。"""
-    form = _form_values(name, method, path, expected_status, enabled)
+    form = _form_values(name, method, path, expected_status, enabled,
+                        assert_field, assert_op, assert_value)
     try:
-        data = _parse_case_form(name, method, path, expected_status, enabled == "on")
+        data = _parse_case_form(name, method, path, expected_status, enabled == "on",
+                                assert_field, assert_op, assert_value)
     except ValidationError as exc:
         return templates.TemplateResponse(
             request=request, name="testcases.html",
             context={"cases": crud.list_cases(db),
                      "all_cases": crud.list_cases(db), "error": _validation_message(exc),
-                     "form": form, "filter": _case_filter_view("", "", "")},
+                     "form": form, "filter": _case_filter_view("", "", ""),
+                     "assert_ops": case_assertions.ASSERT_OPS},
             status_code=400,
         )
     except ValueError:
@@ -116,7 +132,8 @@ def create_case_page(request: Request, db: DbSession,
             context={"cases": crud.list_cases(db),
                      "all_cases": crud.list_cases(db),
                      "error": "预期状态码必须是整数（100-599）", "form": form,
-                     "filter": _case_filter_view("", "", "")},
+                     "filter": _case_filter_view("", "", ""),
+                     "assert_ops": case_assertions.ASSERT_OPS},
             status_code=400,
         )
     crud.create_case(db, data)
@@ -132,7 +149,7 @@ def edit_case_page(request: Request, case_id: int, db: DbSession):
     return templates.TemplateResponse(
         request=request,
         name="case_edit.html",
-        context={"case": case, "error": ""},
+        context={"case": case, "error": "", "assert_ops": case_assertions.ASSERT_OPS},
     )
 
 
@@ -140,24 +157,30 @@ def edit_case_page(request: Request, case_id: int, db: DbSession):
 def update_case_page(request: Request, case_id: int, db: DbSession,
                      name: str = Form(""), method: str = Form(""),
                      path: str = Form(""), expected_status: str = Form(""),
-                     enabled: str = Form("")):
+                     enabled: str = Form(""),
+                     assert_field: str = Form(""), assert_op: str = Form(""),
+                     assert_value: str = Form("")):
     """表单编辑用例；校验失败返回 400 回显，用例不存在返回 404。"""
     case = crud.get_case(db, case_id)
     if case is None:
         return render_missing(request, "测试用例", case_id)
-    submitted = {"id": case.id, **_form_values(name, method, path, expected_status, enabled)}
+    submitted = {"id": case.id, **_form_values(name, method, path, expected_status, enabled,
+                                               assert_field, assert_op, assert_value)}
     try:
-        data = _parse_case_form(name, method, path, expected_status, enabled == "on")
+        data = _parse_case_form(name, method, path, expected_status, enabled == "on",
+                                assert_field, assert_op, assert_value)
     except ValidationError as exc:
         return templates.TemplateResponse(
             request=request, name="case_edit.html",
-            context={"case": submitted, "error": _validation_message(exc)},
+            context={"case": submitted, "error": _validation_message(exc),
+                     "assert_ops": case_assertions.ASSERT_OPS},
             status_code=400,
         )
     except ValueError:
         return templates.TemplateResponse(
             request=request, name="case_edit.html",
-            context={"case": submitted, "error": "预期状态码必须是整数（100-599）"},
+            context={"case": submitted, "error": "预期状态码必须是整数（100-599）",
+                     "assert_ops": case_assertions.ASSERT_OPS},
             status_code=400,
         )
     crud.update_case(db, case, data)
@@ -236,12 +259,14 @@ def generate_cases_page(request: Request, db: DbSession, notice: str = Query(def
     """生成预览：常规候选 + 异常候选 + 待确认列表，都要人工确认后才生效。"""
     plan = case_discovery.build_plan(db)
     anomaly = case_discovery.build_anomaly_plan(db)
+    curated = case_discovery.build_curated_plan(db)
     pending = [c for c in crud.list_cases(db) if c.case_status == "pending_review"]
     return templates.TemplateResponse(
         request=request,
         name="case_generate.html",
         context={"plan": plan, "error": plan.get("error", ""),
-                 "anomaly": anomaly, "pending": pending, "notice": notice},
+                 "anomaly": anomaly, "curated": curated,
+                 "pending": pending, "notice": notice},
     )
 
 
@@ -263,6 +288,15 @@ async def apply_anomaly_cases(request: Request, db: DbSession):
     form = await request.form()
     summary = case_discovery.apply_anomaly_plan(db, form.getlist("select"))
     notice = quote(f"已加入 {summary.get('added', 0)} 条异常用例，等待确认")
+    return RedirectResponse(f"/testcases/generate?notice={notice}", status_code=303)
+
+
+@router.post("/testcases/generate/curated")
+async def apply_curated_cases(request: Request, db: DbSession):
+    """把勾选的精选用例（含响应体断言）落库为待确认。"""
+    form = await request.form()
+    summary = case_discovery.apply_curated_plan(db, form.getlist("select"))
+    notice = quote(f"已加入 {summary.get('added', 0)} 条精选用例，等待确认")
     return RedirectResponse(f"/testcases/generate?notice={notice}", status_code=303)
 
 
@@ -294,19 +328,33 @@ async def reject_pending_cases(request: Request, db: DbSession):
 
 @router.post("/testcases/execute-all")
 def execute_all_page(request: Request, db: DbSession):
-    """执行全部启用用例为一个批次，完成后重定向到批次结果页。"""
+    """执行全部启用用例为一个批次，重定向到批次结果页。
+
+    默认走后台异步：立即返回批次号，详情页轮询进度；并发触发时提示已有批次在跑。
+    ``TESTCASE_ASYNC_BATCH=false`` 退回旧的同步等待行为。
+    """
+    if settings.testcase_async_batch:
+        try:
+            batch = batch_runner.start_batch_async(db)
+        except batch_runner.BatchAlreadyRunning:
+            active = batch_runner.active_batch(db)
+            target = f"/batches/{active.id}" if active else "/batches"
+            return RedirectResponse(f"{target}?busy=1", status_code=303)
+        return RedirectResponse(f"/batches/{batch.id}", status_code=303)
     batch = runner.run_batch(db)
     return RedirectResponse(f"/batches/{batch.id}", status_code=303)
 
 
 @router.get("/batches", response_class=HTMLResponse)
-def batches_page(request: Request, db: DbSession):
+def batches_page(request: Request, db: DbSession, busy: int = Query(default=0)):
     """批次历史页：批次列表 + 趋势（通过率 / 执行量 / 集合变化，仅非 legacy）。"""
     return templates.TemplateResponse(
         request=request,
         name="batches.html",
         context={"batches": crud.list_batches(db),
-                 "trend": analysis.trend(db)},
+                 "trend": analysis.trend(db),
+                 "active_batch": batch_runner.active_batch(db),
+                 "busy": busy},
     )
 
 

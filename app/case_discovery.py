@@ -387,6 +387,34 @@ def reject_cases(db, case_ids: list[int]) -> dict:
 # 匿名访问后台是 303 不是 401，按惯例写会得到一条永远红的用例。
 ANOMALY_MANUAL = (
     ("GET", "/api/contents/99999999", "staff", "不存在的内容 id，期望 404"),
+    ("GET", "/api/batches/99999999/status", "staff", "不存在的批次进度，期望 404"),
+    ("GET", "/api/me", "staff", "缺少 bearer token，期望 401"),
+    ("GET", "/api/comments", "staff", "缺少 target_type/target_id 参数，期望 422"),
+    ("GET", "/users/nonexistent_user_xyz", "anon", "不存在的公开主页，期望 404"),
+    ("GET", "/me", "anon", "匿名访问个人空间，期望 303"),
+)
+
+# 精选用例：12 月 UGC 社区 / 个人空间 / 测试平台加固的核心只读接口，
+# 带响应体断言，验证「返回内容对」而不只「状态码对」。
+# 结构：(method, path, identity, expected_status, assert_field, assert_op, assert_value, note)
+CURATED_CASES = (
+    ("GET", "/api/contents", "staff", 200, "items", "not_empty", "", "作品列表返回非空数组"),
+    ("GET", "/api/contents", "staff", 200, "items.0.id", "exists", "", "列表首条含 id"),
+    ("GET", "/api/schedule", "staff", 200, "items", "exists", "", "档期列表结构"),
+    ("GET", "/api/schedule/categories", "staff", 200, "categories", "exists", "", "档期分类结构"),
+    ("GET", "/api/tags", "staff", 200, "items", "exists", "", "标签列表结构"),
+    ("GET", "/api/health", "anon", 200, "status", "equals", "ok", "健康检查状态字段"),
+    ("GET", "/api/comments?target_type=content&target_id=1", "anon", 200, "items", "exists", "", "评论区列表结构"),
+    ("GET", "/api/batches", "staff", 200, "items", "exists", "", "批次列表结构"),
+    ("GET", "/api/testcases", "staff", 200, "items", "exists", "", "用例列表结构"),
+    # HTML 页面断言用「全文包含」：不填字段，比较值填页面上的稳定文本。
+    ("GET", "/me", "staff", 200, "", "contains", "space-stats", "个人空间统计带"),
+    ("GET", "/me?tab=favorites&view=compact", "staff", 200, "", "contains", "space-batch-form", "收藏紧凑视图与批量表单"),
+    ("GET", "/me?tab=reviews", "staff", 200, "", "contains", "我的评价", "我的评价 Tab"),
+    ("GET", "/me?tab=history", "staff", 200, "", "contains", "浏览记录", "浏览记录 Tab"),
+    ("GET", "/settings/privacy", "staff", 200, "", "contains", "公开主页可见性", "隐私设置页"),
+    ("GET", "/manage/ugc", "staff", 200, "", "contains", "社区审核", "社区审核中心"),
+    ("GET", "/users/{username}", "staff", 200, "", "contains", "公开收藏", "公开主页（真实样本渲染）"),
 )
 
 
@@ -442,7 +470,7 @@ def apply_anomaly_plan(db, selections: list[str], confirm: bool = False) -> dict
     wanted = set(selections)
     added = 0
     for item in build_anomaly_plan(db)["add"]:
-        if f"{item['method']} {item['path']}" not in wanted:
+        if _anomaly_key(item) not in wanted:
             continue
         expected, expect_range = _probe_values(
             (item.get("probe") or {}).get("status"))
@@ -459,6 +487,74 @@ def apply_anomaly_plan(db, selections: list[str], confirm: bool = False) -> dict
             identity=item["identity"],
             case_status=CASE_STATUS_ACTIVE if confirm else CASE_STATUS_PENDING,
             expect_range=expect_range,
+        )
+        added += 1
+    return {"added": added}
+
+
+def _anomaly_key(item: dict) -> str:
+    """异常用例的勾选键：同路径不同身份是两条独立用例，不能互相顶掉。"""
+    return f"{item['method']} {item['path']} {item.get('identity') or 'staff'}"
+
+
+def _curated_key(item: dict) -> str:
+    """精选用例的勾选键：同路径可配多条断言，各算一条。"""
+    return (f"{item['method']} {item['path']} {item.get('identity') or 'staff'}"
+            f" {item.get('assert_field') or ''} {item.get('assert_value') or ''}")
+
+
+def build_curated_plan(db) -> dict:
+    """精选用例预览：探测真实状态码并标注与声明期望的偏差（drift），不写库。"""
+    from app import runner
+
+    existing = {
+        (c.method.upper(), c.path, (c.identity or "staff"),
+         c.assert_field or "", c.assert_op or "", c.assert_value or "")
+        for c in crud.list_cases(db)
+    }
+    sessions = runner.prepare_identities(db)
+    add = []
+    for method, path, identity, expected, field, op, value, note in CURATED_CASES:
+        if (method, path, identity, field, op, value) in existing:
+            continue
+        probe = probe_route(
+            db, {"method": method, "path": path, "identity": identity}, sessions
+        )
+        item = {
+            "method": method, "path": path, "identity": identity,
+            "expected": expected, "assert_field": field or None,
+            "assert_op": op or None, "assert_value": value or None,
+            "note": note, "probe": probe,
+        }
+        status = (probe or {}).get("status")
+        if status is not None and status != expected:
+            item["drift"] = {"expected": expected, "actual": status}
+        add.append(item)
+    return {"add": add}
+
+
+def apply_curated_plan(db, selections: list[str], confirm: bool = False) -> dict:
+    """落库精选用例：manual + pending_review（confirm 时直接 active），带断言。"""
+    wanted = set(selections)
+    added = 0
+    for item in build_curated_plan(db)["add"]:
+        if _curated_key(item) not in wanted:
+            continue
+        crud.create_case(
+            db,
+            TestCaseCreate(
+                name=f"{item['method']} {item['path']} · {item['note']}"[:100],
+                method=item["method"],
+                path=item["path"],
+                expected_status=item["expected"],
+                enabled=confirm,
+                assert_field=item["assert_field"],
+                assert_op=item["assert_op"],
+                assert_value=item["assert_value"],
+            ),
+            source=crud.CASE_SOURCE_MANUAL,
+            identity=item["identity"],
+            case_status=CASE_STATUS_ACTIVE if confirm else CASE_STATUS_PENDING,
         )
         added += 1
     return {"added": added}

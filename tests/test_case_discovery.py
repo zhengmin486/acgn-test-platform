@@ -297,8 +297,16 @@ def test_anomaly_plan_covers_overreach_and_params(gen_env):
 
     anon = [i for i in plan["add"] if i["identity"] == "anon"]
     assert anon, "没有越权用例就谈不上覆盖异常请求"
-    # 本项目页面路由走 RedirectResponse，匿名访问后台是 303 而不是 401
-    assert all((i.get("probe") or {}).get("status") == 303 for i in anon)
+    # 本项目页面路由走 RedirectResponse，匿名访问后台是 303 而不是 401；
+    # 匿名访问公开主页等只读页则是 404，所以只约束 /manage 越权用例。
+    manage_anon = [i for i in anon if i["path"].startswith("/manage")]
+    assert manage_anon
+    assert all((i.get("probe") or {}).get("status") == 303 for i in manage_anon)
+    # 新增的异常用例：缺参 422、不存在 id 404
+    assert any(i["path"] == "/api/comments" and (i.get("probe") or {}).get("status") == 422
+               for i in plan["add"])
+    assert any(i["path"] == "/users/nonexistent_user_xyz"
+               and (i.get("probe") or {}).get("status") == 404 for i in anon)
 
 
 def test_param_sample_missing_is_not_run(gen_env):

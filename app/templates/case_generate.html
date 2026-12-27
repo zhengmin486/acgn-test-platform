@@ -162,7 +162,7 @@
                     <tr>
                         <td style="width: 2.5rem;">
                             <input class="form-check-input" type="checkbox" name="select"
-                                   value="{{ item.method }} {{ item.path }}" checked>
+                                   value="{{ item.method }} {{ item.path }} {{ item.identity or 'staff' }}" checked>
                         </td>
                         <td class="text-nowrap"><span class="badge bg-secondary">{{ item.method }}</span></td>
                         <td class="text-nowrap"><span class="badge {{ 'bg-warning text-dark' if item.identity == 'anon' else 'bg-info text-dark' }}">{{ item.identity }}</span></td>
@@ -179,6 +179,46 @@
                 </table>
             </div>
             <button class="btn btn-outline-primary btn-sm mt-3" type="submit">生成所选异常用例（进待确认）</button>
+        </form>
+    </div>
+</div>
+{% endif %}
+
+{% if curated["add"] %}
+<div class="card app-card mb-3">
+    <div class="card-body">
+        <h2 class="h6 mb-2">精选用例候选（{{ curated["add"] | length }} 条，含响应体断言）</h2>
+        <p class="text-muted small mb-2">
+            覆盖 12 月 UGC 社区 / 个人空间 / 测试平台的核心只读接口。除状态码外还会校验响应体字段或页面文本，
+            验证「返回内容对」而不只「状态码对」。生成后进<strong>待确认</strong>。
+        </p>
+        <form method="post" action="/testcases/generate/curated">
+            <div class="table-responsive table-card">
+                <table class="table table-sm align-middle mb-0">
+                    <tbody>
+                    {% for item in curated["add"] %}
+                    <tr>
+                        <td style="width: 2.5rem;">
+                            <input class="form-check-input" type="checkbox" name="select"
+                                   value="{{ item.method }} {{ item.path }} {{ item.identity or 'staff' }} {{ item.assert_field or '' }} {{ item.assert_value or '' }}" checked>
+                        </td>
+                        <td class="text-nowrap"><span class="badge bg-secondary">{{ item.method }}</span></td>
+                        <td class="text-nowrap"><span class="badge {{ 'bg-warning text-dark' if item.identity == 'anon' else 'bg-info text-dark' }}">{{ item.identity }}</span></td>
+                        <td><code>{{ item.path }}</code></td>
+                        <td class="small">{% if item.assert_field %}<code>{{ item.assert_field }}</code> {% endif %}<span class="text-muted">{{ item.assert_op }}{% if item.assert_value %} {{ item.assert_value }}{% endif %}</span></td>
+                        <td class="small text-muted">{{ item.note }}</td>
+                        <td class="text-end small text-muted">
+                            {% if item.drift %}<span class="text-danger">期望 {{ item.expected }} / 实测 {{ item.drift.actual }}</span>
+                            {% elif item.probe and item.probe.status %}探测 {{ item.probe.status }}
+                            {% elif item.probe and item.probe.error %}<span class="text-danger">{{ item.probe.error }}</span>
+                            {% else %}—{% endif %}
+                        </td>
+                    </tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            <button class="btn btn-outline-primary btn-sm mt-3" type="submit">生成所选精选用例（进待确认）</button>
         </form>
     </div>
 </div>

@@ -297,6 +297,19 @@ class Settings(BaseSettings):
     smtp_from_address: str = ""
     smtp_from_name: str = "Otaku"
 
+    # ---------- 测试平台执行与告警 ----------
+    # 单条用例执行看门狗超时（秒）：进程内 TestClient 无原生超时，用独立线程 + result(timeout)
+    # 兜底，超时记失败并继续下一批，绝不拖死整批。
+    testcase_exec_timeout_seconds: int = 10
+    # 批次失败告警收件人（逗号分隔）；留空不发告警。需同时配好上面的 SMTP 项。
+    testcase_alert_email: str = ""
+    # 页面「执行全部」是否走后台异步（默认 True）：异步立即返回批次号并轮询进度，
+    # 置 False 退回旧的同步等待，便于部署受限或调试时用。
+    testcase_async_batch: bool = True
+    # 疑似僵死 running 批次的回收阈值（分钟）：超过此时长仍 running 视为上次进程异常退出，
+    # 允许新批次接管并把旧批次标 failed。
+    testcase_stale_batch_minutes: int = 30
+
     # ---------- 数据库连接池 ----------
     # 仅对非 SQLite（MySQL 等生产驱动）生效；SQLite 沿用默认池，行为不变。
     # pool_recycle：连接最大复用秒数，防 MySQL wait_timeout 掐掉长闲连接。

@@ -8,6 +8,23 @@
 {% if conclusion %}
 <div class="alert alert-warning py-2 mb-3">{{ conclusion }}</div>
 {% endif %}
+{% if batch.status == 'running' %}
+<div class="alert alert-info py-3 mb-3" id="batch-live"
+     data-status-url="/api/batches/{{ batch.id }}/status">
+    <div class="d-flex justify-content-between align-items-center mb-2">
+        <span class="fw-semibold">批次正在后台执行…</span>
+        <span class="small" id="batch-live-count">已提交 0 条记录</span>
+    </div>
+    <div class="progress" style="height:8px;">
+        <div class="progress-bar progress-bar-striped progress-bar-animated" id="batch-live-bar" style="width:10%"></div>
+    </div>
+    <div class="form-text mt-2">页面会自动刷新进度，完成后显示完整结果。没有 JavaScript 时可手动刷新本页。</div>
+</div>
+{% elif batch.status == 'failed' %}
+<div class="alert alert-danger py-2 mb-3">
+    批次执行异常：{{ batch.error or '未知错误' }}。已完成的执行记录仍保留在下方。
+</div>
+{% endif %}
 {% if not legacy and counts %}
 <div class="d-flex flex-wrap gap-2 mb-3">
     <span class="badge bg-info text-dark">跳转 {{ counts.redirect_count or 0 }}（单独记录，不计入通过率）</span>
@@ -180,4 +197,35 @@
 {% endif %}
 <a class="btn btn-outline-secondary btn-sm" href="/batches">返回批次列表</a>
 <a class="btn btn-outline-secondary btn-sm" href="/testcases">返回用例列表</a>
+
+{% if batch.status == 'running' %}
+<script>
+(function () {
+    var box = document.getElementById('batch-live');
+    if (!box) return;
+    var url = box.getAttribute('data-status-url');
+    var countEl = document.getElementById('batch-live-count');
+    var barEl = document.getElementById('batch-live-bar');
+    var polls = 0;
+    function tick() {
+        fetch(url, {credentials: 'same-origin'}).then(function (r) { return r.ok ? r.json() : null; })
+            .then(function (d) {
+                if (!d) return;
+                if (countEl) countEl.textContent = '已提交 ' + d.executed_so_far + ' 条记录';
+                if (barEl && d.total > 0) {
+                    var pct = Math.min(95, Math.round(d.executed_so_far / d.total * 100));
+                    barEl.style.width = Math.max(10, pct) + '%';
+                }
+                if (d.status !== 'running' || polls > 300) {
+                    window.location.reload();
+                    return;
+                }
+                polls += 1;
+                setTimeout(tick, 1200);
+            }).catch(function () { setTimeout(tick, 2000); });
+    }
+    setTimeout(tick, 1200);
+})();
+</script>
+{% endif %}
 {% endblock %}

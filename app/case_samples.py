@@ -61,6 +61,38 @@ PATH_SAMPLES: dict[str, dict] = {
             },
         },
     },
+    "/api/batches/{batch_id}/status": {
+        "params": {
+            "batch_id": {
+                "source_path": "/api/batches",
+                "response_path": "items",
+                "id_field": "id",
+                "type": "int",
+                "identity": "staff",
+            },
+        },
+    },
+    "/api/schedule/{schedule_id}": {
+        "params": {
+            "schedule_id": {
+                "source_path": "/api/schedule",
+                "response_path": "items",
+                "id_field": "id",
+                "type": "int",
+                "identity": "staff",
+            },
+        },
+    },
+    "/users/{username}": {
+        "params": {
+            "username": {
+                # 公开主页路径用当前 staff 账号名渲染，取不到就不生成，
+                # 不写死某个用户名（线上与测试库账号不同）。
+                "special": "staff_username",
+                "identity": "staff",
+            },
+        },
+    },
     "/batches/{batch_id}": {
         "params": {
             "batch_id": {

@@ -31,6 +31,27 @@
             <label class="form-check-label" for="edit-enabled">启用</label>
         </div>
     </div>
+    <div class="col-12"><hr class="my-2"></div>
+    <div class="col-12"><div class="small fw-semibold">响应体断言（可选）</div>
+        <div class="form-text mb-1">留空表示只校验状态码；状态码通过后按点分路径取值（如 <code>items.0.id</code>），JSON 响应可精确断言字段，HTML 可用「包含」校验文本。</div>
+    </div>
+    <div class="col-md-4">
+        <label class="form-label">断言字段</label>
+        <input class="form-control" name="assert_field" maxlength="120" placeholder="items.0.id" value="{{ case.assert_field or '' }}">
+    </div>
+    <div class="col-md-3">
+        <label class="form-label">操作符</label>
+        <select class="form-select" name="assert_op">
+            <option value="">（不启用）</option>
+            {% for key, label in assert_ops.items() %}
+            <option value="{{ key }}" {% if case.assert_op == key %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+        </select>
+    </div>
+    <div class="col-md-5">
+        <label class="form-label">比较值</label>
+        <input class="form-control" name="assert_value" maxlength="200" placeholder="equals / contains / gte 时必填" value="{{ case.assert_value or '' }}">
+    </div>
     <div class="col-12">
         <button class="btn btn-primary btn-sm" type="submit">保存</button>
         <a class="btn btn-outline-secondary btn-sm" href="/testcases">返回列表</a>

@@ -24,10 +24,12 @@ from app import crud
 from app.models import CASE_SET_SCHEMA, ExecutionBatch, ExecutionRecord
 from app.runner import (
     ERR_APP,
+    ERR_ASSERT,
     ERR_PATH,
     ERR_REQUEST,
     ERR_SERVER,
     ERR_STATUS,
+    ERR_TIMEOUT,
     ERR_TOOL,
 )
 
@@ -63,6 +65,10 @@ _PREFIX_TO_DEFECT = {
     ERR_REQUEST: "System Issue",
     ERR_SERVER: "To Investigate",
     ERR_APP: "To Investigate",
+    # 断言不符可能是产品缺陷也可能是断言写错，超时可能是负载也可能是死循环：
+    # 遵循「不猜根因」铁律，都落 To Investigate，等人工看证据。
+    ERR_ASSERT: "To Investigate",
+    ERR_TIMEOUT: "To Investigate",
     "跳转:": "To Investigate",  # 跳转不该进失败集；真出现了也不猜根因
 }
 

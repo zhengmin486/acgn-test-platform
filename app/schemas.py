@@ -1,6 +1,8 @@
 """输入校验模型：测试用例的新建/编辑，API 与表单共用同一套规则。"""
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+from app.case_assertions import normalize_assertion
 
 ALLOWED_METHODS = frozenset({"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"})
 
@@ -13,6 +15,10 @@ class TestCaseCreate(BaseModel):
     path: str = Field(min_length=1, max_length=300)
     expected_status: int = Field(ge=100, le=599)
     enabled: bool = True
+    # 0005：可选的响应体断言三元组；全空表示只比状态码。
+    assert_field: str | None = Field(default=None, max_length=120)
+    assert_op: str | None = Field(default=None, max_length=20)
+    assert_value: str | None = Field(default=None, max_length=200)
 
     @field_validator("name")
     @classmethod
@@ -40,3 +46,14 @@ class TestCaseCreate(BaseModel):
         if any(ch.isspace() for ch in value):
             raise ValueError("路径不能包含空白字符")
         return value
+
+    @model_validator(mode="after")
+    def assertion_consistent(self) -> "TestCaseCreate":
+        """断言三元组要么全空，要么字段+操作符齐全且操作符合法。"""
+        field, op, value, error = normalize_assertion(
+            self.assert_field, self.assert_op, self.assert_value
+        )
+        if error:
+            raise ValueError(error)
+        self.assert_field, self.assert_op, self.assert_value = field, op, value
+        return self

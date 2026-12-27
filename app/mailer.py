@@ -321,3 +321,52 @@ def send_registration_code(to_address: str, code: str) -> tuple[bool, str]:
     message = build_registration_code_email(to_address, code)
     ok, error = _deliver(message, to_address, "", "")
     return ok, (f"验证码已发送至 {to_address}" if ok else error)
+
+
+def send_test_batch_alert(summary: dict) -> tuple[bool, str]:
+    """测试批次失败告警：按 TESTCASE_ALERT_EMAIL 发送给指定收件人。
+
+    告警是可选运维能力：没配收件人或没配 SMTP 时只记日志、返回 False，
+    绝不影响批次本身；每个收件人单独投递，单个失败不影响其余。
+    """
+    recipients = [
+        addr.strip()
+        for addr in settings.testcase_alert_email.split(",")
+        if addr.strip() and "@" in addr
+    ]
+    if not recipients:
+        logger.info("未配置 TESTCASE_ALERT_EMAIL，跳过批次失败告警")
+        return False, "未配置告警收件人"
+    if not smtp_enabled():
+        logger.info("未配置 SMTP，跳过批次失败告警：%s", summary)
+        return False, "未配置邮件服务"
+
+    subject = f"[Otaku 测试平台] 批次 #{summary.get('batch_id')} 异常"
+    lines = [
+        f"批次：#{summary.get('batch_id')}（状态 {summary.get('status')}）",
+        f"总数 {summary.get('total')} · 通过 {summary.get('passed')} · 失败 {summary.get('failed')}"
+        f" · 通过率 {summary.get('pass_rate')}",
+        f"开始 {summary.get('started_at')} · 结束 {summary.get('finished_at')}",
+    ]
+    if summary.get("error"):
+        lines.append(f"批次异常：{summary['error']}")
+    failed_items = summary.get("failed_examples") or []
+    if failed_items:
+        lines.append("失败样例：")
+        lines.extend(f"  - {item}" for item in failed_items[:10])
+    text_body = "\n".join(lines) + "\n\n请登录测试后台查看详情。\n"
+
+    sent = 0
+    last_error = ""
+    for addr in recipients:
+        message = EmailMessage()
+        message["Subject"] = subject
+        message["From"] = formataddr((settings.smtp_from_name, sender_address()))
+        message["To"] = addr
+        message.set_content(text_body)
+        ok, error = _deliver(message, addr, "", "")
+        if ok:
+            sent += 1
+        else:
+            last_error = error
+    return sent > 0, (f"告警已发送至 {sent} 个收件人" if sent else last_error)

@@ -117,6 +117,28 @@
                         {% if not form %}checked{% elif form.enabled == 'on' %}checked{% endif %}>
                     <label class="form-check-label" for="create-enabled">启用</label>
                 </div>
+            </div>
+            <div class="col-12"><div class="small fw-semibold">响应体断言（可选）</div>
+                <div class="form-text mb-1">留空表示只校验状态码；状态码通过后按点分路径取值（如 <code>items.0.id</code>）。</div>
+            </div>
+            <div class="col-md-4">
+                <label class="form-label">断言字段</label>
+                <input class="form-control" name="assert_field" maxlength="120" placeholder="items.0.id" value="{{ form.assert_field or '' }}">
+            </div>
+            <div class="col-md-3">
+                <label class="form-label">操作符</label>
+                <select class="form-select" name="assert_op">
+                    <option value="">（不启用）</option>
+                    {% for key, label in assert_ops.items() %}
+                    <option value="{{ key }}" {% if form.assert_op == key %}selected{% endif %}>{{ label }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="col-md-3">
+                <label class="form-label">比较值</label>
+                <input class="form-control" name="assert_value" maxlength="200" placeholder="equals / contains / gte 必填" value="{{ form.assert_value or '' }}">
+            </div>
+            <div class="col-md-2 d-flex align-items-end">
                 <button class="btn btn-primary btn-sm" type="submit">新建</button>
             </div>
         </form>
@@ -136,7 +158,9 @@
         <td>{{ c.name }}</td>
         <td><span class="badge bg-info text-dark">{{ c.method }}</span></td>
         <td><code>{{ c.path }}</code></td>
-        <td>{{ c.expected_status }}</td>
+        <td>{{ c.expected_status }}
+            {% if c.assert_op %}<div class="small text-muted mt-1">断言 {% if c.assert_field %}<code>{{ c.assert_field }}</code> {% endif %}{{ assert_ops.get(c.assert_op, c.assert_op) }}{% if c.assert_value %} {{ c.assert_value }}{% endif %}</div>{% endif %}
+        </td>
         <td>{% if c.enabled %}<span class="badge bg-success">启用</span>{% else %}<span class="badge bg-secondary">停用</span>{% endif %}</td>
         <td class="text-muted small">{{ c.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
         <td class="text-muted small">

@@ -256,6 +256,12 @@ class TestCase(Base):
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
     confirmed_by: Mapped[int | None] = mapped_column(Integer, nullable=True, default=None)
 
+    # 响应体断言三元组（0005）：NULL = 只比状态码，兼容所有历史用例。
+    # assert_field 为点分路径（items.0.id，数字段按下标），assert_op 见 case_assertions.ASSERT_OPS。
+    assert_field: Mapped[str | None] = mapped_column(String(120), nullable=True, default=None)
+    assert_op: Mapped[str | None] = mapped_column(String(20), nullable=True, default=None)
+    assert_value: Mapped[str | None] = mapped_column(String(200), nullable=True, default=None)
+
     def as_dict(self) -> dict:
         """序列化 JSON 结构；创建时间输出为秒级 ISO 字符串。"""
         return {
@@ -269,6 +275,9 @@ class TestCase(Base):
             "expect_range": self.expect_range,
             "identity": self.identity,
             "case_status": self.case_status,
+            "assert_field": self.assert_field,
+            "assert_op": self.assert_op,
+            "assert_value": self.assert_value,
         }
 
 
@@ -298,6 +307,8 @@ class ExecutionRecord(Base):
     # 二期：同批次内失败用例的复跑结果 JSON 数组。第 1~3 步不写不读，第 4 步才启用。
     # 首次结果仍用上面原有列，复跑只进这个数组——批次计数、通过率、最慢统计都不掺复跑。
     retries: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
+    # 0005：响应体断言取到的实际值摘要（截断），便于从执行记录里直接排错。
+    response_excerpt: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
 
     def as_dict(self) -> dict:
         """序列化 JSON 结构；耗时保留 2 位小数，时间为秒级 ISO 字符串。"""
@@ -314,6 +325,7 @@ class ExecutionRecord(Base):
             "passed": self.passed,
             "error": self.error,
             "created_at": self.created_at.isoformat(sep=" ", timespec="seconds"),
+            "response_excerpt": self.response_excerpt,
         }
 
 
@@ -340,6 +352,16 @@ class ExecutionBatch(Base):
     env: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
     case_set: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
 
+    # 0005：批次执行状态机 queued/running/finished/failed；历史批次默认 finished。
+    # error 记录批次级异常（如取身份失败、Async 线程异常），alert_sent 防止重复告警。
+    status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="finished", server_default="finished"
+    )
+    error: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
+    alert_sent: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="0"
+    )
+
     def as_dict(self) -> dict:
         """序列化 JSON 结构；通过率为百分比，无用例时为 None。"""
         return {
@@ -350,6 +372,7 @@ class ExecutionBatch(Base):
             "passed": self.passed,
             "failed": self.failed,
             "pass_rate": batch_pass_rate(self),
+            "status": self.status,
         }
 
 
