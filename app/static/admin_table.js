@@ -111,12 +111,16 @@
                     toast("请先勾选要处理的条目。", "err");
                     return;
                 }
-                var verb = form.getAttribute("data-verb") || "处理";
-                var unit = form.getAttribute("data-unit") || "条";
-                var entity = form.getAttribute("data-entity") || "条目";
+                /* 按钮可带自己的 data-bulk-verb / data-bulk-tail（如一组「执行 / 启用 / 停用」
+                   共用同一个表单时动作文案不同）；不带则回退表单上的默认值，旧页面零影响。 */
+                var verb = btn.getAttribute("data-bulk-verb") || form.getAttribute("data-verb") || "处理";
+                var unit = btn.getAttribute("data-bulk-unit") || form.getAttribute("data-unit") || "条";
+                var entity = btn.getAttribute("data-bulk-entity") || form.getAttribute("data-entity") || "条目";
                 /* 默认警示「不可撤销」；通过 / 驳回这类可再改的操作在模板上
                    显式写 data-confirm-tail="" 才去掉这句。 */
-                var tail = form.getAttribute("data-confirm-tail");
+                var tail = btn.hasAttribute("data-bulk-tail")
+                    ? btn.getAttribute("data-bulk-tail")
+                    : form.getAttribute("data-confirm-tail");
                 if (tail === null) tail = "此操作不可撤销。";
                 form.setAttribute(
                     "data-confirm",

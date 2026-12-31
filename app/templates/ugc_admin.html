@@ -149,16 +149,22 @@
             </div>
             <div class="border rounded p-2 mb-2 bg-light">
                 <div class="small text-muted mb-1">
-                    被举报内容作者：{{ row.target_author.username if row.target_author else '未知' }}
-                    · 当前状态：{{ review_mod_labels.get(row.target_state, row.target_state) if rep.target_type == 'review' else comment_status_labels.get(row.target_state, row.target_state) }}
+                    {{ '私信发送人' if rep.target_type == 'private_message' else '被举报内容作者' }}：{{ row.target_author.username if row.target_author else '未知' }}
+                    · 当前状态：{{ review_mod_labels.get(row.target_state, row.target_state) if rep.target_type == 'review' else (comment_status_labels.get(row.target_state, row.target_state) if rep.target_type == 'comment' else message_status_labels.get(row.target_state, row.target_state)) }}
+                    {% if rep.target_type == 'private_message' %}<span class="ms-1">（仅向管理员展示举报片段与前后各 2 条上下文）</span>{% endif %}
                 </div>
                 <div class="ugc-review-body">{{ row.target_summary }}</div>
+                {% if row.target_context %}
+                <ul class="list-unstyled small text-muted mt-2 mb-0 border-top pt-2">
+                    {% for line in row.target_context %}<li>{{ line }}</li>{% endfor %}
+                </ul>
+                {% endif %}
             </div>
             <form method="post" action="/manage/ugc/reports/{{ rep.id }}/handle" class="row g-2 align-items-end">
                 <input type="hidden" name="return_tab" value="reports">
                 <input type="hidden" name="return_page" value="{{ page }}">
                 <div class="col-12 col-md-5">
-                    <label class="form-label small mb-1" for="note-p-{{ rep.id }}">处理说明（可选）</label>
+                    <label class="form-label small mb-1" for="note-p-{{ rep.id }}">处理说明（可选，作者可见）</label>
                     <input class="form-control form-control-sm" id="note-p-{{ rep.id }}" type="text" name="note" maxlength="500"
                            placeholder="留空使用默认说明">
                 </div>
@@ -186,7 +192,7 @@
 {{ pager('/manage/ugc?tab=' ~ tab ~ '&', page, total_pages) }}
 
 {% else %}
-<div class="detail-empty">
+<div class="detail-empty detail-empty--compact">
     {% if tab == 'pending_reviews' %}没有待审评价。
     {% elif tab == 'pending_comments' %}没有待审评论。
     {% elif tab == 'reports' %}没有待处理的举报。

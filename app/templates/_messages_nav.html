@@ -1,0 +1,19 @@
+{# 消息中心顶部分区导航（/messages 与私信会话页共用）。
+   变量：active_tab = 'notifications' | 'direct'，unread = {notifications, messages, total} #}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+    <ul class="nav space-tabs mb-0">
+        <li class="nav-item">
+            <a class="nav-link space-tab{% if active_tab == 'notifications' %} active{% endif %}"
+               href="/messages?tab=notifications">
+                通知{% if unread and unread.notifications %}<span class="msg-tab-count">{{ unread.notifications }}</span>{% endif %}
+            </a>
+        </li>
+        <li class="nav-item">
+            <a class="nav-link space-tab{% if active_tab == 'direct' %} active{% endif %}"
+               href="/messages?tab=direct">
+                私信{% if unread and unread.messages %}<span class="msg-tab-count">{{ unread.messages }}</span>{% endif %}
+            </a>
+        </li>
+    </ul>
+    <a class="small text-muted text-decoration-none" href="/settings/privacy">消息与隐私设置 &rarr;</a>
+</div>

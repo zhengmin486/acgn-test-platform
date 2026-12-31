@@ -337,6 +337,8 @@ def space_page(
         name="space.html",
         context={
             "account": account,
+            "avatar_max_bytes": settings.avatar_upload_max_bytes,
+            "avatar_max_mb": round(settings.avatar_upload_max_bytes / (1024 * 1024), 2),
             "bio": (account.bio or "").strip(),
             "tab": tab,
             "page": page,
@@ -411,7 +413,7 @@ async def upload_avatar(
     file: Annotated[UploadFile | None, File()] = None,
     return_to: str = Form(default=""),
 ):
-    """上传 / 替换头像：服务端裁方缩到 256 WebP，旧文件随手删掉；回跳保留来源 Tab/页码。"""
+    """上传 / 替换头像：前端已裁剪压缩的小图直接接收，直传原图由服务端裁方缩到 512 WebP；回跳保留来源。"""
     account = _current_account(request, db)
     target = safe_return_url(return_to, "/me")
     if file is None or not file.filename:

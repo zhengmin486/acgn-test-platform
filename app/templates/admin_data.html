@@ -1,121 +1,177 @@
 {% extends "base_content.html" %}
-{# 数据管理总览：三个数据域（作品 / 资讯 / 新番档期）的规模与入口 #}
-{% block title %}数据管理{% endblock %}
+{# 内容管理总览（工作台）：先看「今天有什么等我处理」，再看数据规模与同步/回归状态 #}
+{% block title %}内容管理{% endblock %}
 {% block content %}
-<h1 class="h3 mb-1 section-heading">数据管理</h1>
+{% set ugc_total = ugc_badges.total if ugc_badges else 0 %}
+<h1 class="h3 mb-1 section-heading">内容管理</h1>
 <p class="text-muted small mb-3">
-    维护内容平台的三类数据。删除为真实写库操作，只删除所选条目，不做级联清理。
+    处理内容运营待办与数据维护。删除为真实写库操作，只删除所选条目，不做级联清理。
 </p>
 {% include "_manage_nav.html" %}
 
-<div class="row g-3">
-    <div class="col-md-4">
-        <div class="card app-card h-100">
+<h2 class="h6 text-muted mb-2">待办事项</h2>
+<div class="row g-3 mb-4">
+    <div class="col-12 col-sm-6 col-xl-3">
+        <div class="card app-card todo-card h-100{% if pending_submissions %} todo-card--active{% endif %}">
             <div class="card-body d-flex flex-column">
-                <h2 class="h5 mb-1">作品数据</h2>
-                <p class="text-muted small mb-3">
-                    共 <strong>{{ content_total }}</strong> 条作品（动画 / 漫画 / 游戏 / 轻小说）。
-                </p>
-                <p class="small text-secondary mb-3">支持查看、删除与批量删除。</p>
-                <a class="btn btn-sm btn-outline-primary mt-auto align-self-start"
-                   href="/manage/contents">进入管理</a>
-            </div>
-        </div>
-    </div>
-    <div class="col-md-4">
-        <div class="card app-card h-100">
-            <div class="card-body d-flex flex-column">
-                <h2 class="h5 mb-1">资讯数据</h2>
-                <p class="text-muted small mb-3">
-                    共 <strong>{{ article_total }}</strong> 篇文章（含未发布）。
-                </p>
-                <p class="small text-secondary mb-3">支持查看与删除。</p>
-                <a class="btn btn-sm btn-outline-primary mt-auto align-self-start"
-                   href="/manage/articles">进入管理</a>
-            </div>
-        </div>
-    </div>
-    <div class="col-md-4">
-        <div class="card app-card h-100">
-            <div class="card-body d-flex flex-column">
-                <h2 class="h5 mb-1">新番档期</h2>
-                <p class="text-muted small mb-3">
-                    共 <strong>{{ schedule_total }}</strong> 条档期作品，覆盖
-                    <strong>{{ season_total }}</strong> 个档期{% if category_total %}、
-                    <strong>{{ category_total }}</strong> 个特殊分类{% endif %}。
-                </p>
-                <p class="small text-secondary mb-3">支持查看、删除与按档期重新同步。</p>
-                <a class="btn btn-sm btn-outline-primary mt-auto align-self-start"
-                   href="/manage/schedules">进入管理</a>
-            </div>
-        </div>
-    </div>
-</div>
-
-<div class="row g-3 mt-1">
-    <div class="col-md-12">
-        <div class="card app-card">
-            <div class="card-body d-flex flex-wrap align-items-center gap-3">
-                <div class="flex-grow-1">
-                    <h2 class="h5 mb-1">数据同步</h2>
-                    <p class="text-muted small mb-0">
-                        统一的数据同步入口：选择数据源（Bangumi 条目 / 新番档期 / 官方资讯）与同步范围，
-                        先预览再确认写入；结果与最近同步历史一并展示。重复数据按各自规则跳过或更新，
-                        不覆盖本地不应覆盖的内容。
-                    </p>
+                <div class="d-flex justify-content-between align-items-start">
+                    <span class="small text-muted">作品审核</span>
+                    <span class="todo-num {% if pending_submissions %}text-danger{% else %}text-success{% endif %}">{{ pending_submissions }}</span>
                 </div>
-                <a class="btn btn-sm btn-primary" href="/manage/sync">进入数据同步</a>
+                <p class="small text-muted mb-3 mt-1">{% if pending_submissions %}用户提交的新增 / 修改提案等待处理。{% else %}没有待审的作品申请。{% endif %}</p>
+                <a class="btn btn-sm {% if pending_submissions %}btn-primary{% else %}btn-outline-secondary{% endif %} mt-auto align-self-start"
+                   href="/manage/submissions">{% if pending_submissions %}去审核{% else %}查看审核{% endif %}</a>
             </div>
         </div>
     </div>
-</div>
-
-<div class="row g-3 mt-1">
-    <div class="col-md-12">
-        <div class="card app-card">
-            <div class="card-body d-flex flex-wrap align-items-center gap-3">
-                <div class="flex-grow-1">
-                    <h2 class="h5 mb-1">回归检查</h2>
-                    {% if quality %}
-                    <p class="text-muted small mb-0">
-                        最近一次批次 <strong>#{{ quality.batch.id }}</strong>
-                        {% if quality.pass_rate is not none %}
-                        ：通过 <strong>{{ quality.batch.passed }}/{{ quality.batch.total }}</strong>
-                        （{{ quality.pass_rate }}%）
-                        {% else %}
-                        ：空批次（没有启用用例）
-                        {% endif %}
-                        · {{ quality.when }}
-                        {% if quality.stale %}
-                        <span class="badge bg-warning text-dark ms-1">可能已过期</span>
-                        {% endif %}
-                    </p>
+    <div class="col-12 col-sm-6 col-xl-3">
+        <div class="card app-card todo-card h-100{% if ugc_total %} todo-card--active{% endif %}">
+            <div class="card-body d-flex flex-column">
+                <div class="d-flex justify-content-between align-items-start">
+                    <span class="small text-muted">社区审核</span>
+                    <span class="todo-num {% if ugc_total %}text-danger{% else %}text-success{% endif %}">{{ ugc_total }}</span>
+                </div>
+                <p class="small text-muted mb-3 mt-1">
+                    {% if ugc_total %}待审评价 {{ ugc_badges.reviews }} · 评论 {{ ugc_badges.comments }} · 举报 {{ ugc_badges.reports }}{% else %}评价、评论与举报均已处理完毕。{% endif %}
+                </p>
+                <a class="btn btn-sm {% if ugc_total %}btn-primary{% else %}btn-outline-secondary{% endif %} mt-auto align-self-start"
+                   href="/manage/ugc">{% if ugc_total %}去处理{% else %}查看社区{% endif %}</a>
+            </div>
+        </div>
+    </div>
+    <div class="col-12 col-sm-6 col-xl-3">
+        <div class="card app-card todo-card h-100">
+            <div class="card-body d-flex flex-column">
+                <div class="d-flex justify-content-between align-items-start">
+                    <span class="small text-muted">待验证账号</span>
+                    <span class="todo-num {% if unverified_count %}todo-num-warn{% else %}text-success{% endif %}">{{ unverified_count }}</span>
+                </div>
+                <p class="small text-muted mb-3 mt-1">
+                    {% if unverified_count %}可人工放行或生成验证链接（站点设置）。{% else %}没有卡在邮箱验证环节的账号。{% endif %}
+                </p>
+                <a class="btn btn-sm btn-outline-secondary mt-auto align-self-start" href="/admin/accounts">前往账号验证</a>
+            </div>
+        </div>
+    </div>
+    <div class="col-12 col-sm-6 col-xl-3">
+        <div class="card app-card todo-card h-100">
+            <div class="card-body d-flex flex-column">
+                <div class="d-flex justify-content-between align-items-start">
+                    <span class="small text-muted">最近同步</span>
+                    {% if last_sync %}
+                    <span class="badge {{ sync_status_badges.get(last_sync.status, 'bg-secondary') }}">{{ sync_status_labels.get(last_sync.status, last_sync.status) }}</span>
                     {% else %}
-                    <p class="text-muted small mb-0">
-                        尚未执行回归批次。内容数据改动后跑一次，可以确认接口没被改坏。
-                    </p>
+                    <span class="badge text-bg-secondary">无记录</span>
                     {% endif %}
                 </div>
-                {% if quality %}
-                <a class="btn btn-sm btn-outline-primary" href="/batches/{{ quality.batch.id }}">查看批次</a>
-                {% endif %}
-                <a class="btn btn-sm btn-primary" href="/testcases">去执行回归</a>
+                <p class="small text-muted mb-3 mt-1 text-truncate" title="{{ last_sync.scope if last_sync else '' }}">
+                    {% if last_sync %}
+                        {{ task_labels.get(last_sync.task_key, last_sync.task_key) }} ·
+                        {{ (last_sync.finished_at or last_sync.started_at).strftime('%m-%d %H:%M') }}
+                    {% else %}尚未执行过数据同步任务。{% endif %}
+                </p>
+                <a class="btn btn-sm {% if last_sync %}btn-outline-primary{% else %}btn-primary{% endif %} mt-auto align-self-start" href="/manage/sync">进入数据同步</a>
             </div>
         </div>
     </div>
 </div>
 
-<div class="row g-3 mt-1">
-    <div class="col-md-12">
-        <div class="card app-card">
-            <div class="card-body d-flex flex-wrap align-items-center gap-3">
-                <div class="flex-grow-1">
-                    <h2 class="h5 mb-1">账号验证</h2>
-                    <p class="text-muted small mb-0">
-                        查看待完成邮箱验证的账号，可手动放行；未配置邮件服务时还能直接生成验证链接转交用户。
-                    </p>
+<h2 class="h6 text-muted mb-2">数据规模</h2>
+<div class="row g-3 mb-4">
+    <div class="col-md-4">
+        <div class="card app-card h-100">
+            <div class="card-body d-flex flex-column">
+                <div class="d-flex justify-content-between align-items-baseline">
+                    <h3 class="h6 mb-0">作品数据</h3>
+                    <span class="stat-inline">{{ content_total }}</span>
                 </div>
-                <a class="btn btn-sm btn-outline-primary" href="/admin/accounts">进入账号验证</a>
+                <p class="text-muted small mb-3 mt-2">动画 / 漫画 / 游戏 / 轻小说共 {{ content_total }} 条，支持筛选、编辑与删除。</p>
+                <a class="btn btn-sm btn-outline-primary mt-auto align-self-start" href="/manage/contents">进入管理</a>
+            </div>
+        </div>
+    </div>
+    <div class="col-md-4">
+        <div class="card app-card h-100">
+            <div class="card-body d-flex flex-column">
+                <div class="d-flex justify-content-between align-items-baseline">
+                    <h3 class="h6 mb-0">资讯数据</h3>
+                    <span class="stat-inline">{{ article_total }}</span>
+                </div>
+                <p class="text-muted small mb-3 mt-2">共 {{ article_total }} 篇文章（含未发布），支持查看与删除。</p>
+                <a class="btn btn-sm btn-outline-primary mt-auto align-self-start" href="/manage/articles">进入管理</a>
+            </div>
+        </div>
+    </div>
+    <div class="col-md-4">
+        <div class="card app-card h-100">
+            <div class="card-body d-flex flex-column">
+                <div class="d-flex justify-content-between align-items-baseline">
+                    <h3 class="h6 mb-0">新番档期</h3>
+                    <span class="stat-inline">{{ schedule_total }}</span>
+                </div>
+                <p class="text-muted small mb-3 mt-2">覆盖 {{ season_total }} 个档期{% if category_total %}、{{ category_total }} 个特殊分类{% endif %}，支持按档期重同步。</p>
+                <a class="btn btn-sm btn-outline-primary mt-auto align-self-start" href="/manage/schedules">进入管理</a>
+            </div>
+        </div>
+    </div>
+</div>
+
+<h2 class="h6 text-muted mb-2">质量与维护</h2>
+<div class="row g-3">
+    <div class="col-lg-6">
+        <div class="card app-card h-100">
+            <div class="card-body">
+                <h3 class="h6 mb-2">最近数据同步</h3>
+                {% if last_sync %}
+                <dl class="row small mb-3">
+                    <dt class="col-4 text-muted fw-normal">数据源</dt>
+                    <dd class="col-8 mb-1">{{ task_labels.get(last_sync.task_key, last_sync.task_key) }}</dd>
+                    <dt class="col-4 text-muted fw-normal">同步范围</dt>
+                    <dd class="col-8 mb-1 text-truncate">{{ last_sync.scope or '—' }}</dd>
+                    <dt class="col-4 text-muted fw-normal">状态 / 模式</dt>
+                    <dd class="col-8 mb-1">
+                        <span class="badge {{ sync_status_badges.get(last_sync.status, 'bg-secondary') }}">{{ sync_status_labels.get(last_sync.status, last_sync.status) }}</span>
+                        <span class="text-muted">{{ '正式写入' if last_sync.mode == 'apply' else last_sync.mode }}</span>
+                    </dd>
+                    {% if last_sync.message %}
+                    <dt class="col-4 text-muted fw-normal">说明</dt>
+                    <dd class="col-8 mb-0 text-muted">{{ last_sync.message }}</dd>
+                    {% endif %}
+                </dl>
+                <a class="btn btn-sm btn-outline-primary" href="/manage/sync?task={{ last_sync.task_key }}&run={{ last_sync.id }}">查看同步结果</a>
+                {% else %}
+                <p class="text-muted small mb-3">还没有同步记录，可先在数据源页做一次预览再确认写入。</p>
+                {% endif %}
+                <a class="btn btn-sm btn-primary ms-1" href="/manage/sync">进入数据同步</a>
+            </div>
+        </div>
+    </div>
+    <div class="col-lg-6">
+        <div class="card app-card h-100">
+            <div class="card-body d-flex flex-column">
+                <h3 class="h6 mb-2">回归检查</h3>
+                {% if quality %}
+                <p class="small mb-1">
+                    最近一次批次 <a href="/batches/{{ quality.batch.id }}"><strong>#{{ quality.batch.id }}</strong></a>：
+                    {% if quality.pass_rate is not none %}
+                    通过 <strong>{{ quality.batch.passed }}/{{ quality.batch.total }}</strong>（<strong>{{ quality.pass_rate }}%</strong>）
+                    {% else %}
+                    空批次（没有启用用例）
+                    {% endif %}
+                </p>
+                <p class="small text-muted mb-3">
+                    {{ quality.when }}
+                    {% if quality.stale %}<span class="badge text-bg-warning ms-1">结果已超过 24 小时，可能已过期</span>{% endif %}
+                </p>
+                {% else %}
+                <p class="text-muted small mb-3">尚未执行回归批次。内容数据改动后跑一次，可以确认接口没被改坏。</p>
+                {% endif %}
+                <div class="mt-auto d-flex flex-wrap gap-2">
+                    {% if quality %}
+                    <a class="btn btn-sm btn-outline-primary" href="/batches/{{ quality.batch.id }}">查看批次</a>
+                    {% endif %}
+                    <a class="btn btn-sm btn-primary" href="/testcases">去执行回归</a>
+                </div>
             </div>
         </div>
     </div>

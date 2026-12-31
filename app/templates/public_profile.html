@@ -44,9 +44,11 @@
                 <p class="text-muted small mb-0 mt-2">这个人很神秘，还没有写简介。</p>
                 {% endif %}
             </div>
-            <div class="space-identity-actions">
+            <div class="space-identity-actions d-flex flex-wrap gap-2">
                 {% if is_self %}
                 <a class="btn btn-outline-primary btn-sm" href="/me">我的个人空间</a>
+                {% else %}
+                <a class="btn btn-primary btn-sm" href="/messages/with/{{ profile.username | urlencode }}">发私信</a>
                 {% endif %}
             </div>
         </div>

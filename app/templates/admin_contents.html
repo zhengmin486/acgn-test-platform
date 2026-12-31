@@ -1,11 +1,12 @@
 {% extends "base_content.html" %}
 {% from "_pager.html" import pager %}
-{# 作品数据管理：查看 / 删除 / 批量删除 #}
+{# 作品数据管理：筛选 / 排序 / 编辑（后台直改）/ 查看 / 删除 #}
 {% block title %}作品数据{% endblock %}
 {% block content %}
+{% set filter_qs = 'q=' ~ (q|urlencode) ~ '&type=' ~ (content_type|urlencode) ~ '&ops=' ~ (ops_filter|urlencode) ~ '&sort=' ~ (sort|urlencode) %}
 <h1 class="h3 mb-1 section-heading">作品数据</h1>
 <p class="text-muted small mb-3">
-    共 <span data-admin-total>{{ total }}</span> 条作品。删除为真实写库操作，只删除所选条目。
+    共 <span data-admin-total>{{ total }}</span> 条作品。点「编辑」可直接在后台修改并立即生效（免走提案审核）；删除为真实写库操作。
 </p>
 {% include "_manage_nav.html" %}
 
@@ -14,15 +15,18 @@
     {% if deleted > 0 %}已删除 {{ deleted }} 条作品。{% else %}未删除任何条目（未勾选，或条目已不存在）。{% endif %}
 </div>
 {% endif %}
+{% if saved %}
+<div class="alert alert-success py-2">作品修改已保存并立即生效。</div>
+{% endif %}
 
-<form class="row g-2 align-items-end mb-3" method="get" action="/manage/contents">
-    <div class="col-sm-5 col-md-4">
-        <label class="form-label" for="q">关键词</label>
+<form class="filter-bar row g-2 align-items-end mb-3" method="get" action="/manage/contents">
+    <div class="col-12 col-md-4 col-xl-3">
+        <label class="form-label small mb-1" for="q">关键词</label>
         <input class="form-control form-control-sm" id="q" name="q" value="{{ q }}"
-               placeholder="标题或简介">
+               placeholder="标题、原名或简介">
     </div>
-    <div class="col-sm-4 col-md-3">
-        <label class="form-label" for="type">类型</label>
+    <div class="col-6 col-sm-4 col-md-3 col-xl-2">
+        <label class="form-label small mb-1" for="type">类型</label>
         <select class="form-select form-select-sm" id="type" name="type">
             <option value="">全部类型</option>
             {% for value, label in type_labels.items() %}
@@ -30,29 +34,45 @@
             {% endfor %}
         </select>
     </div>
-    <div class="col-auto">
+    <div class="col-6 col-sm-4 col-md-3 col-xl-2">
+        <label class="form-label small mb-1" for="ops">运营筛选</label>
+        <select class="form-select form-select-sm" id="ops" name="ops">
+            {% for value, label in ops_filters.items() %}
+            <option value="{{ value }}"{% if ops_filter == value %} selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+        </select>
+    </div>
+    <div class="col-6 col-sm-4 col-md-3 col-xl-2">
+        <label class="form-label small mb-1" for="sort">排序</label>
+        <select class="form-select form-select-sm" id="sort" name="sort">
+            {% for value, label in sort_options.items() %}
+            <option value="{{ value }}"{% if sort == value %} selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+        </select>
+    </div>
+    <div class="col-auto d-flex gap-2">
         <button class="btn btn-sm btn-primary" type="submit">筛选</button>
         <a class="btn btn-sm btn-outline-secondary" href="/manage/contents">重置</a>
     </div>
 </form>
 
-{# 管理列表面板：多选 + 无刷新删除的作用域。
-   批量删除表单只承载隐藏的筛选条件；勾选框与批量按钮用 form 属性归入本表单，
-   单条删除按钮各自使用所在单元格内的独立表单，避免出现嵌套表单。 #}
-<div class="admin-panel" data-admin-scope data-bulk-form="bulk-delete" data-page-size="20">
+{# 管理列表面板：多选 + 无刷新删除的作用域。勾选后底部批量栏吸附浮现（CSS :has 实现）。 #}
+<div class="admin-panel admin-contents-scope" data-admin-scope data-bulk-form="bulk-delete" data-page-size="20">
 <form id="bulk-delete" method="post" action="/manage/contents/delete"
       class="admin-bulkform" data-ajax-delete data-remove="row"
       data-id-field="ids" data-count-param="deleted" data-verb="删除" data-entity="作品">
     <input type="hidden" name="q" value="{{ q }}">
     <input type="hidden" name="type" value="{{ content_type }}">
+    <input type="hidden" name="ops" value="{{ ops_filter }}">
+    <input type="hidden" name="sort" value="{{ sort }}">
     <input type="hidden" name="page" value="{{ page }}">
 </form>
 
 {% if not contents %}
-<div class="detail-empty">没有符合条件的作品。</div>
+<div class="detail-empty detail-empty--compact">没有符合条件的作品。{% if q or content_type or ops_filter %}<a href="/manage/contents" class="ms-1">重置筛选</a>{% endif %}</div>
 {% else %}
 <div class="table-responsive table-card admin-table">
-    <table class="table table-hover align-middle">
+    <table class="table table-hover align-middle mb-0">
         <thead>
         <tr>
             <th class="cell-check">
@@ -64,7 +84,7 @@
             <th>类型</th>
             <th>评分</th>
             <th>简介</th>
-            <th>操作</th>
+            <th class="text-end cell-actions-head">操作</th>
         </tr>
         </thead>
         <tbody>
@@ -75,19 +95,34 @@
                        name="ids" value="{{ c.id }}" form="bulk-delete"
                        aria-label="选择作品 {{ c.id }}">
             </td>
-            <td class="cell-id" data-label="ID">{{ c.id }}</td>
-            <td class="cell-title" data-label="标题">{{ c.title }}</td>
-            <td class="cell-type" data-label="类型">
-                <span class="badge bg-info text-dark">{{ type_labels.get(c.type, c.type) }}</span>
+            <td class="cell-id text-muted small" data-label="ID">{{ c.id }}</td>
+            <td class="cell-title" data-label="标题">
+                <div class="d-flex align-items-center gap-2">
+                    {% if c.image_url %}
+                    <img class="admin-thumb" src="{{ thumb_src(c.image_url) }}" alt="" loading="lazy" width="32" height="43">
+                    {% else %}
+                    <span class="admin-thumb admin-thumb--empty" aria-hidden="true">{{ c.title[:1] }}</span>
+                    {% endif %}
+                    <div class="min-w-0">
+                        <a href="/contents/{{ c.id }}" class="text-decoration-none fw-semibold d-block text-truncate admin-title-link"
+                           title="{{ c.title }}">{{ c.title }}</a>
+                        {% set row_tags = tag_map.get(c.id, []) if tag_map is defined else [] %}
+                        {% if row_tags %}
+                        <div class="small text-muted text-truncate admin-tags-line">{{ row_tags[:3]|join(' · ') }}</div>
+                        {% endif %}
+                    </div>
+                </div>
             </td>
-            <td class="cell-rating" data-label="评分">{{ '%.1f'|format(c.rating) }}</td>
-            <td class="cell-summary small text-muted" data-label="简介">
-                {{ c.summary[:60] }}{% if c.summary|length > 60 %}…{% endif %}
+            <td class="cell-type text-nowrap" data-label="类型">
+                <span class="badge text-bg-info">{{ type_labels.get(c.type, c.type) }}</span>
+            </td>
+            <td class="cell-rating text-nowrap" data-label="评分">{{ '%.1f'|format(c.rating) }}</td>
+            <td class="cell-summary small text-muted admin-summary-cell" data-label="简介">
+                <span title="{{ c.summary }}">{{ c.summary[:36] }}{% if c.summary|length > 36 %}…{% endif %}</span>
             </td>
             <td class="cell-actions" data-label="操作">
-                <a class="btn btn-sm btn-outline-secondary" href="/contents/{{ c.id }}">查看</a>
-                {# 单条删除：data-confirm 由 base.html 的确认弹窗接管（二次确认）；
-                   有 JS 时走 fetch 无刷新删除，无 JS 时照常 PRG 提交。 #}
+                <a class="btn btn-sm btn-outline-primary" href="/manage/contents/{{ c.id }}/edit">编辑</a>
+                <a class="btn btn-sm btn-outline-secondary" href="/contents/{{ c.id }}" title="在前台打开作品详情">查看</a>
                 <form method="post" action="/manage/contents/delete" class="d-inline"
                       data-ajax-delete data-remove="row" data-count-param="deleted"
                       data-verb="删除" data-entity="作品"
@@ -96,8 +131,10 @@
                     <input type="hidden" name="ids" value="{{ c.id }}">
                     <input type="hidden" name="q" value="{{ q }}">
                     <input type="hidden" name="type" value="{{ content_type }}">
+                    <input type="hidden" name="ops" value="{{ ops_filter }}">
+                    <input type="hidden" name="sort" value="{{ sort }}">
                     <input type="hidden" name="page" value="{{ page }}">
-                    <button class="btn btn-sm btn-outline-danger" type="submit">删除</button>
+                    <button class="btn btn-sm btn-outline-danger" type="submit" title="删除该作品">删除</button>
                 </form>
             </td>
         </tr>
@@ -108,15 +145,13 @@
 
 <div class="admin-bulkbar">
     <span class="admin-sel-info">已选 <b data-sel-count>0</b> 条</span>
-    {# 窄屏表头整行隐藏，全选框移到批量栏里，手指才够得着 #}
     <label class="admin-select-all-mobile">
         <input class="form-check-input" type="checkbox" data-select-all aria-label="全选本页">
         <span>全选本页</span>
     </label>
-    {# 按钮不写 disabled：无 JS 时保持可用（JS 会在 0 选中时才禁用它） #}
     <button class="btn btn-sm btn-danger" type="submit" form="bulk-delete"
             data-bulk-submit>批量删除选中</button>
-    {{ pager('/manage/contents?q=' ~ (q|urlencode) ~ '&type=' ~ (content_type|urlencode) ~ '&', page, total_pages) }}
+    {{ pager('/manage/contents?' ~ filter_qs ~ '&', page, total_pages) }}
 </div>
 {% endif %}
 </div>

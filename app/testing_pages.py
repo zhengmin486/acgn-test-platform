@@ -7,9 +7,18 @@ from fastapi import APIRouter, Form, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import ValidationError
 
-from app import analysis, batch_runner, case_assertions, case_discovery, crud, runner
+from app import (
+    admin_common,
+    analysis,
+    batch_runner,
+    case_assertions,
+    case_discovery,
+    crud,
+    runner,
+)
 from app.auth import get_current_user
 from app.config import settings
+from app.models import batch_pass_rate
 from app.page_common import DbSession, render_missing, templates
 from app.schemas import TestCaseCreate
 
@@ -53,14 +62,16 @@ def _form_values(name: str, method: str, path: str,
             "assert_value": assert_value}
 
 
-def _filter_cases(cases: list, q: str, method: str, enabled: str) -> list:
-    """用例列表筛选：关键词（名称/路径）+ 方法 + 启用状态。
+def _filter_cases(cases: list, q: str, method: str, enabled: str,
+                  path_prefix: str = "") -> list:
+    """用例列表筛选：关键词（名称/路径）+ 方法 + 启用状态 + 路径前缀。
 
     纯内存过滤（列表规模小、无分页），默认空参时返回全量，行为与原来一致；
     URL 带参即可分享/刷新，支撑「识别优于回忆」。
     """
     keyword = (q or "").strip()
     method_filter = (method or "").strip().upper()
+    prefix = (path_prefix or "").strip()
     result = list(cases)
     if keyword:
         result = [c for c in result
@@ -68,6 +79,8 @@ def _filter_cases(cases: list, q: str, method: str, enabled: str) -> list:
                   or keyword.lower() in (c.path or "").lower()]
     if method_filter:
         result = [c for c in result if (c.method or "").upper() == method_filter]
+    if prefix:
+        result = [c for c in result if (c.path or "").startswith(prefix)]
     if enabled == "1":
         result = [c for c in result if c.enabled]
     elif enabled == "0":
@@ -75,29 +88,31 @@ def _filter_cases(cases: list, q: str, method: str, enabled: str) -> list:
     return result
 
 
-def _case_filter_view(q: str, method: str, enabled: str) -> dict:
+def _case_filter_view(q: str, method: str, enabled: str, path_prefix: str = "") -> dict:
     """筛选项回显（模板 select/input 的 selected/value 用）。"""
-    return {"q": q or "", "method": (method or "").strip().upper(), "enabled": enabled or ""}
+    return {"q": q or "", "method": (method or "").strip().upper(),
+            "enabled": enabled or "", "path_prefix": (path_prefix or "").strip()}
 
 
 @router.get("/testcases", response_class=HTMLResponse)
 def testcases_page(request: Request, db: DbSession,
                    q: str = Query(default=""), method: str = Query(default=""),
-                   enabled: str = Query(default=""),
+                   enabled: str = Query(default=""), path_prefix: str = Query(default=""),
                    added: int = Query(default=0), updated: int = Query(default=0),
                    disabled: int = Query(default=0), generated: str = Query(default=""),
-                   error: str = Query(default="")):
-    """用例管理首页：用例列表 + 新建表单；支持关键词/方法/状态筛选（GET，可分享）。
+                   error: str = Query(default=""), batch_msg: str = Query(default="")):
+    """用例管理首页：用例列表 + 新建表单；支持关键词/方法/状态/路径前缀筛选（GET，可分享）。
 
     added / updated / disabled / generated 来自「从接口清单生成」后的 PRG 回显。
     """
     all_cases = crud.list_cases(db)
-    cases = _filter_cases(all_cases, q, method, enabled)
+    cases = _filter_cases(all_cases, q, method, enabled, path_prefix)
     return templates.TemplateResponse(
         request=request,
         name="testcases.html",
         context={"cases": cases, "all_cases": all_cases, "error": error, "form": {},
-                 "filter": _case_filter_view(q, method, enabled),
+                 "filter": _case_filter_view(q, method, enabled, path_prefix),
+                 "batch_msg": batch_msg,
                  "assert_ops": case_assertions.ASSERT_OPS,
                  "generated": {"added": added, "updated": updated,
                                "disabled": disabled, "error": generated}},
@@ -345,13 +360,68 @@ def execute_all_page(request: Request, db: DbSession):
     return RedirectResponse(f"/batches/{batch.id}", status_code=303)
 
 
+@router.post("/testcases/batch-execute")
+async def execute_selected_cases_page(request: Request, db: DbSession):
+    """批量执行勾选用例为一个批次（异步与 execute-all 一致，受批次防重锁保护）。
+
+    只执行勾选中「启用中」的用例；停用 / 待确认的用例跳过并计数提示，
+    避免把停用用例混进 eligible 分母或建一个空批次。
+    """
+    form = await request.form()
+    ids = admin_common.collect_ids(form.getlist("ids"))
+    selected = [c for c in crud.list_cases(db) if c.id in set(ids)]
+    runnable = [c for c in selected if (c.case_status or "active") == "active" and c.enabled]
+    if not runnable:
+        return RedirectResponse(
+            _query(error="勾选的用例均未启用（或待确认），没有可执行的用例"), status_code=303
+        )
+    run_ids = [c.id for c in runnable]
+    if settings.testcase_async_batch:
+        try:
+            batch = batch_runner.start_batch_async(db, case_ids=run_ids)
+        except batch_runner.BatchAlreadyRunning:
+            active = batch_runner.active_batch(db)
+            target = f"/batches/{active.id}" if active else "/batches"
+            return RedirectResponse(f"{target}?busy=1", status_code=303)
+    else:
+        batch = runner.run_batch(db, case_ids=run_ids)
+    return RedirectResponse(f"/batches/{batch.id}", status_code=303)
+
+
+@router.post("/testcases/batch-toggle")
+async def toggle_selected_cases_page(request: Request, db: DbSession):
+    """批量启用 / 停用勾选用例；启用跳过未确认用例并在回显中说明。"""
+    form = await request.form()
+    ids = admin_common.collect_ids(form.getlist("ids"))
+    action = str(form.get("enabled_action", "")).strip()
+    enable = action == "enable"
+    if action not in ("enable", "disable"):
+        return RedirectResponse(_query(error="未知的批量操作"), status_code=303)
+    changed, skipped = crud.set_cases_enabled(db, ids, enable)
+    if enable:
+        msg = f"已启用 {changed} 条勾选用例"
+        if skipped:
+            msg += f"（{skipped} 条待确认/已驳回未启用，请先在「从接口清单生成」确认）"
+    else:
+        msg = f"已停用 {changed} 条勾选用例"
+    return RedirectResponse(_query(
+        q=str(form.get("q", "") or ""),
+        method=str(form.get("method", "") or ""),
+        enabled=str(form.get("enabled", "") or ""),
+        path_prefix=str(form.get("path_prefix", "") or ""),
+        batch_msg=msg,
+    ), status_code=303)
+
+
 @router.get("/batches", response_class=HTMLResponse)
 def batches_page(request: Request, db: DbSession, busy: int = Query(default=0)):
     """批次历史页：批次列表 + 趋势（通过率 / 执行量 / 集合变化，仅非 legacy）。"""
+    batches = crud.list_batches(db)
     return templates.TemplateResponse(
         request=request,
         name="batches.html",
-        context={"batches": crud.list_batches(db),
+        context={"batches": batches,
+                 "batch_rates": {b.id: batch_pass_rate(b) for b in batches},
                  "trend": analysis.trend(db),
                  "active_batch": batch_runner.active_batch(db),
                  "busy": busy},

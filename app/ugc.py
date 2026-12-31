@@ -20,13 +20,16 @@ from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased
 
-from app import crud
+from app import crud, messaging
 from app.config import settings
 from app.models import (
     Article,
     Content,
     ContentComment,
     ContentReview,
+    Notification,
+    PrivateConversation,
+    PrivateMessage,
     UgcReport,
     UgcVote,
     User,
@@ -696,9 +699,21 @@ def _delete_review_rows(db: Session, review: ContentReview) -> None:
         db.execute(
             ContentComment.__table__.delete().where(ContentComment.id.in_(comment_ids))
         )
+        db.execute(
+            Notification.__table__.delete().where(
+                Notification.object_type == "comment",
+                Notification.object_id.in_(comment_ids),
+            )
+        )
     db.execute(
         UgcVote.__table__.delete().where(
             UgcVote.target_type == "review", UgcVote.target_id == rid
+        )
+    )
+    db.execute(
+        Notification.__table__.delete().where(
+            Notification.object_type == "review",
+            Notification.object_id == rid,
         )
     )
     # 举报单保留留档但结清待处理项，避免删内容后举报队列悬空
@@ -826,6 +841,7 @@ def create_comment_record(
         if existing is not None:
             return existing, False
 
+    clean_reply_to: int | None = None
     if parent_id is not None:
         parent = db.get(ContentComment, parent_id)
         if parent is None or parent.status != COMMENT_STATUS_PUBLISHED:
@@ -834,6 +850,21 @@ def create_comment_record(
             raise ValueError("不能跨目标回复评论")
         if parent.parent_id is not None:
             raise ValueError("最多支持两层楼中楼，请回复到主楼")
+        # reply_to_user_id 可来自表单隐藏字段：必须确为主楼作者或楼内回复作者，
+        # 否则置空回落到主楼作者，防止伪造该字段向任意用户刷「回复了你」通知。
+        clean_reply_to = reply_to_user_id
+        if clean_reply_to is not None and clean_reply_to != parent.user_id:
+            in_floor = db.scalar(
+                select(ContentComment.id)
+                .where(
+                    ContentComment.parent_id == parent.id,
+                    ContentComment.user_id == clean_reply_to,
+                    ContentComment.status != COMMENT_STATUS_DELETED,
+                )
+                .limit(1)
+            )
+            if in_floor is None:
+                clean_reply_to = None
 
     # 目标存在性在限流前校验，避免给不存在对象刷无效行
     _ensure_comment_target_available(db, target_type, target_id)
@@ -849,7 +880,7 @@ def create_comment_record(
         target_id=target_id,
         user_id=user.id,
         parent_id=parent_id,
-        reply_to_user_id=reply_to_user_id if parent_id is not None else None,
+        reply_to_user_id=clean_reply_to if parent_id is not None else None,
         body=cleaned,
         status=new_status,
         moderation_note=mod_note or None,
@@ -862,6 +893,8 @@ def create_comment_record(
         db.flush()
         if target_type == "review" and new_status == COMMENT_STATUS_PUBLISHED:
             recompute_review_reply_count(db, target_id)
+        if new_status == COMMENT_STATUS_PUBLISHED:
+            messaging.notify_comment_event(db, row, user)
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -1052,6 +1085,12 @@ def soft_delete_comment_record(db: Session, comment_id: int, actor_user: User) -
         row.updated_at = datetime.now()
         if row.target_type == "review":
             recompute_review_reply_count(db, row.target_id)
+        db.execute(
+            Notification.__table__.delete().where(
+                Notification.object_type == "comment",
+                Notification.object_id == row.id,
+            )
+        )
         db.commit()
     return row
 
@@ -1133,6 +1172,7 @@ def toggle_vote_record(
             )
         else:
             count = _recount_comment_like_count(db, target_id)
+        messaging.notify_vote_event(db, user, target_type=target_type, target=target, liked=liked)
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -1168,17 +1208,30 @@ def normalize_report_reason(raw: str) -> str:
     return reason
 
 
-def _get_reportable_target(db: Session, target_type: str, target_id: int):
+def _get_reportable_target(
+    db: Session, target_type: str, target_id: int, *, viewer_id: int | None = None
+):
     if target_type == "review":
         row = db.get(ContentReview, target_id)
         ok = row is not None and row.moderation_status == REVIEW_STATUS_PUBLISHED
+        error = "只能举报公开可见的内容"
     elif target_type == "comment":
         row = db.get(ContentComment, target_id)
         ok = row is not None and row.status == COMMENT_STATUS_PUBLISHED
+        error = "只能举报公开可见的内容"
+    elif target_type == "private_message":
+        row = db.get(PrivateMessage, target_id)
+        ok = row is not None and row.status == messaging.PM_STATUS_NORMAL
+        if row is not None and ok and viewer_id:
+            conv = db.get(PrivateConversation, row.conversation_id)
+            ok = conv is not None and viewer_id in (conv.user_low_id, conv.user_high_id)
+        else:
+            ok = False
+        error = "只能举报自己会话中收到的正常私信"
     else:
         raise ValueError("不支持的举报对象类型")
     if row is None or not ok:
-        raise ValueError("只能举报公开可见的内容")
+        raise ValueError(error)
     return row
 
 
@@ -1186,8 +1239,9 @@ def create_report_record(
     db: Session, reporter: User, *, target_type: str, target_id: int, reason: str
 ) -> UgcReport:
     clean_reason = normalize_report_reason(reason)
-    target = _get_reportable_target(db, target_type, target_id)
-    if target.user_id == reporter.id:
+    target = _get_reportable_target(db, target_type, target_id, viewer_id=reporter.id)
+    target_owner_id = target.sender_id if target_type == "private_message" else target.user_id
+    if target_owner_id == reporter.id:
         raise ValueError("不能举报自己的内容")
     exists = db.scalar(
         select(UgcReport.id).where(
@@ -1215,17 +1269,23 @@ def create_report_record(
 
 
 def apply_mute_to_user(db: Session, user_id: int, mute_days: int) -> None:
-    """对某用户设置禁言（mute_days = -1 永久，>0 天数，<=0 不操作）。"""
+    """对某用户设置禁言（mute_days = -1 永久，>0 天数，<=0 不操作）；同时落禁言通知（由调用方 commit）。"""
     user = db.get(User, user_id)
     if user is None or mute_days == 0:
         return
     now = datetime.now()
+    changed = False
     if mute_days < 0:
-        user.muted_until = PERMANENT_MUTE_UNTIL
-        return
-    until = now + timedelta(days=mute_days)
-    if user.muted_until is None or user.muted_until < until:
-        user.muted_until = until
+        if user.muted_until != PERMANENT_MUTE_UNTIL:
+            user.muted_until = PERMANENT_MUTE_UNTIL
+            changed = True
+    else:
+        until = now + timedelta(days=mute_days)
+        if user.muted_until is None or user.muted_until < until:
+            user.muted_until = until
+            changed = True
+    if changed:
+        messaging.notify_user_muted(db, user)
 
 
 def _resolve_pending_reports(
@@ -1263,19 +1323,32 @@ def moderate_review_record(
         raise ValueError("评价不存在或已被删除")
     note = (note or "").strip()[:MAX_NOTE_LENGTH]
     author_id = review.user_id
+    previous_status = review.moderation_status
     if action == "approve":
         review.moderation_status = REVIEW_STATUS_PUBLISHED
         review.moderation_note = None
         review.updated_at = datetime.now()
         recompute_content_ugc_score(db, review.content_id)
         _resolve_pending_reports(db, "review", review.id, admin_user.id, note or "审核通过已公开")
+        if previous_status != REVIEW_STATUS_PUBLISHED:
+            messaging.notify_review_moderation(db, review, action="approve", note=note)
     elif action == "hide":
         review.moderation_status = REVIEW_STATUS_HIDDEN
         review.moderation_note = note or "内容违反社区规范，已被管理员隐藏"
         review.updated_at = datetime.now()
         recompute_content_ugc_score(db, review.content_id)
         _resolve_pending_reports(db, "review", review.id, admin_user.id, note or "内容已隐藏")
+        db.execute(
+            Notification.__table__.delete().where(
+                Notification.object_type == "review",
+                Notification.object_id == review.id,
+            )
+        )
+        if previous_status != REVIEW_STATUS_HIDDEN:
+            messaging.notify_review_moderation(db, review, action="hide", note=note)
     elif action == "delete":
+        if previous_status != "deleted":
+            messaging.notify_review_moderation(db, review, action="delete", note=note)
         _delete_review_rows(db, review)
     else:
         raise ValueError("不支持的评价处置动作")
@@ -1300,6 +1373,7 @@ def moderate_comment_record(
         raise ValueError("评论不存在")
     note = (note or "").strip()[:MAX_NOTE_LENGTH]
     author_id = row.user_id
+    previous_status = row.status
     if action == "approve":
         if row.status == COMMENT_STATUS_DELETED:
             raise ValueError("已删除的评论不能直接放行，请恢复为已公开")
@@ -1307,16 +1381,37 @@ def moderate_comment_record(
         row.moderation_note = None
         row.updated_at = datetime.now()
         _resolve_pending_reports(db, "comment", row.id, admin_user.id, note or "评论已放行")
+        if previous_status != COMMENT_STATUS_PUBLISHED:
+            messaging.notify_comment_moderation(db, row, action="approve", note=note)
+            author = db.get(User, row.user_id)
+            if author is not None:
+                messaging.notify_comment_event(db, row, author)
     elif action == "hide":
         row.status = COMMENT_STATUS_HIDDEN
         row.moderation_note = note or "评论违反社区规范，已被隐藏"
         row.updated_at = datetime.now()
         _resolve_pending_reports(db, "comment", row.id, admin_user.id, note or "评论已隐藏")
+        db.execute(
+            Notification.__table__.delete().where(
+                Notification.object_type == "comment",
+                Notification.object_id == row.id,
+            )
+        )
+        if previous_status != COMMENT_STATUS_HIDDEN:
+            messaging.notify_comment_moderation(db, row, action="hide", note=note)
     elif action == "delete":
         row.status = COMMENT_STATUS_DELETED
         row.moderation_note = note or "评论已被管理员删除"
         row.updated_at = datetime.now()
         _resolve_pending_reports(db, "comment", row.id, admin_user.id, note or "评论已删除")
+        db.execute(
+            Notification.__table__.delete().where(
+                Notification.object_type == "comment",
+                Notification.object_id == row.id,
+            )
+        )
+        if previous_status != COMMENT_STATUS_DELETED:
+            messaging.notify_comment_moderation(db, row, action="delete", note=note)
     elif action == "pending":
         row.status = COMMENT_STATUS_PENDING
         row.moderation_note = note or "转人工复核"
@@ -1361,6 +1456,7 @@ def handle_report_record(
             if review is not None:
                 if action == "delete":
                     author_id = review.user_id
+                    messaging.notify_review_moderation(db, review, action="delete", note=note)
                     _delete_review_rows(db, review)
                     if mute_days:
                         apply_mute_to_user(db, author_id, mute_days)
@@ -1369,6 +1465,13 @@ def handle_report_record(
                     review.moderation_note = note or "被举报核实违规，已隐藏"
                     review.updated_at = now
                     recompute_content_ugc_score(db, review.content_id)
+                    db.execute(
+                        Notification.__table__.delete().where(
+                            Notification.object_type == "review",
+                            Notification.object_id == review.id,
+                        )
+                    )
+                    messaging.notify_review_moderation(db, review, action="hide", note=note)
                     if mute_days:
                         apply_mute_to_user(db, review.user_id, mute_days)
         elif report.target_type == "comment":
@@ -1381,8 +1484,28 @@ def handle_report_record(
                 comment.updated_at = now
                 if comment.target_type == "review":
                     recompute_review_reply_count(db, comment.target_id)
+                db.execute(
+                    Notification.__table__.delete().where(
+                        Notification.object_type == "comment",
+                        Notification.object_id == comment.id,
+                    )
+                )
+                messaging.notify_comment_moderation(
+                    db, comment, action="delete" if action == "delete" else "hide", note=note
+                )
                 if mute_days:
                     apply_mute_to_user(db, comment.user_id, mute_days)
+        elif report.target_type == "private_message":
+            pm = db.get(PrivateMessage, report.target_id)
+            if pm is not None:
+                pm.status = messaging.PM_STATUS_DELETED if action == "delete" else messaging.PM_STATUS_HIDDEN
+                pm.moderation_note = note or "被举报核实违规已处置"
+                pm.updated_at = now
+                db.flush()
+                messaging.refresh_pm_notification_body(db, pm.conversation_id)
+                messaging.notify_message_moderation(db, pm, action=action, note=note)
+                if mute_days:
+                    apply_mute_to_user(db, pm.sender_id, mute_days)
     else:
         raise ValueError("不支持的举报处理动作")
 
@@ -1485,18 +1608,75 @@ def list_reports_queue(
         target_summary = ""
         target_author: User | None = None
         target_state = ""
+        target_context: list[str] = []
+        target_kind_label = "评价"
         if rep.target_type == "review":
             obj = db.get(ContentReview, rep.target_id)
             if obj is not None:
                 target_summary = f"{'【' + (obj.title or '') + '】' if obj.title else ''}{obj.body[:240]}"
                 target_state = obj.moderation_status
                 target_author = db.get(User, obj.user_id)
-        else:
+        elif rep.target_type == "comment":
             obj = db.get(ContentComment, rep.target_id)
             if obj is not None:
                 target_summary = obj.body[:240]
                 target_state = obj.status
                 target_author = db.get(User, obj.user_id)
+                target_kind_label = "评论"
+        else:  # private_message：只在后台队列展示被举报消息及前后各 2 条上下文，不开放私聊页给非成员
+            target_kind_label = "私信"
+            obj = db.get(PrivateMessage, rep.target_id)
+            if obj is not None:
+                target_summary = obj.body[:240]
+                target_state = obj.status
+                target_author = db.get(User, obj.sender_id)
+                conv = db.get(PrivateConversation, obj.conversation_id)
+                # 同会话内精确取前 2 条 + 被举报本条 + 后 2 条，不被穿插在别会话里的全局 id 挤占窗口。
+                before_rows = list(
+                    db.scalars(
+                        select(PrivateMessage)
+                        .where(
+                            PrivateMessage.conversation_id == obj.conversation_id,
+                            PrivateMessage.id < obj.id,
+                        )
+                        .order_by(PrivateMessage.id.desc())
+                        .limit(2)
+                    ).all()
+                )
+                after_rows = list(
+                    db.scalars(
+                        select(PrivateMessage)
+                        .where(
+                            PrivateMessage.conversation_id == obj.conversation_id,
+                            PrivateMessage.id > obj.id,
+                        )
+                        .order_by(PrivateMessage.id.asc())
+                        .limit(2)
+                    ).all()
+                )
+                nearby = list(reversed(before_rows)) + [obj] + after_rows
+                nearby_ids = {m.sender_id for m in nearby} | (
+                    {conv.user_low_id, conv.user_high_id} if conv else set()
+                )
+                nearby_users = (
+                    {u.id: u for u in db.scalars(select(User).where(User.id.in_(nearby_ids))).all()}
+                    if nearby_ids
+                    else {}
+                )
+                peer_id = None
+                if conv:
+                    peer_id = (
+                        conv.user_high_id if rep.reporter_id == conv.user_low_id else conv.user_low_id
+                    )
+                for m in nearby:
+                    name = nearby_users[m.sender_id].username if m.sender_id in nearby_users else str(m.sender_id)
+                    mark = "【被举报】" if m.id == obj.id else ""
+                    target_context.append(f"{mark}{name}：{messaging.message_display_body(m)[:120]}")
+                if conv and peer_id:
+                    peer = db.get(User, peer_id)
+                    reporter_row = users_map.get(rep.reporter_id)
+                    reporter_name = reporter_row.username if reporter_row else str(rep.reporter_id)
+                    target_context.insert(0, f"会话双方：{reporter_name} / {peer.username if peer else peer_id}")
         items.append(
             {
                 "report": rep,
@@ -1504,6 +1684,8 @@ def list_reports_queue(
                 "target_summary": target_summary or "（目标内容已不存在）",
                 "target_state": target_state,
                 "target_author": target_author,
+                "target_kind_label": target_kind_label,
+                "target_context": target_context,
             }
         )
     return total, page, items

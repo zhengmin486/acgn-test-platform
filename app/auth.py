@@ -23,6 +23,7 @@
   置 True 可退回「必须填邀请码」的旧行为。
 """
 
+import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime
@@ -37,6 +38,8 @@ from app import crud, mailer
 from app.config import settings
 from app.page_common import DbSession, templates
 from app.security import create_session_token, decode_session, verify_password
+
+logger = logging.getLogger(__name__)
 
 SESSION_COOKIE = "acgn_session"
 # 注册后到完成验证前的临时 Cookie：只存用户 id 的签名令牌，用于在待验证页面
@@ -147,7 +150,19 @@ def load_current_user(request: Request, db: DbSession) -> None:
     作为应用级依赖注册后，所有路由（含内容页面）都能拿到登录状态，
     模板上下文处理器只需读取 request.state.current_user。
     """
-    request.state.current_user = get_current_user(request, db)
+    user = get_current_user(request, db)
+    request.state.current_user = user
+    # 导航消息角标：复用当前请求的 db 会话（测试覆盖 get_db 时查的就是临时库）；
+    # 历史极简表/未迁移库尚未有消息表时回滚会话并按无角标降级，不影响页面渲染。
+    request.state.msg_unread = None
+    if user is not None:
+        try:
+            from app import messaging
+
+            request.state.msg_unread = messaging.unread_summary(db, user.id)
+        except Exception:
+            db.rollback()
+            logger.debug("消息未读角标统计失败，按无角标渲染", exc_info=True)
 
 
 def safe_next_url(next_url: str | None) -> str:

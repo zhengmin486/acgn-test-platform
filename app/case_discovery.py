@@ -426,6 +426,9 @@ def _anomaly_items() -> list[dict]:
     items: list[dict] = []
     for path in sorted(paths):
         if path.startswith("/manage") and "get" in paths[path]:
+            # 带路径参数但未配置样本时无法探测真实地址，跳过以免落库成兜底的 200
+            if case_samples.needs_sample(path) and case_samples.spec_for(path) is None:
+                continue
             items.append({"method": "GET", "path": path, "identity": "anon",
                           "owner_only": False, "note": "匿名访问后台页面"})
     for path in sorted(paths):

@@ -109,10 +109,20 @@ def test_runs_page_result_filter_chips(ui_client):
 
 
 def test_batch_detail_progress(ui_client):
-    """批次详情：执行全部后通过率进度条渲染。"""
+    """批次详情：执行全部后通过率进度条渲染（需等异步批次收尾后再看汇总）。"""
+    import time
+
     resp = ui_client.post("/testcases/execute-all", follow_redirects=False)
     assert resp.status_code == 303
     location = resp.headers["location"]
+    batch_id = int(location.rstrip("/").rsplit("/", 1)[1])
+    # 异步批次执行期间 total 仍为默认 0，此时进度条按设计不渲染；先轮询至收尾。
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        info = ui_client.get(f"/api/batches/{batch_id}").json()
+        if info.get("status") != "running":
+            break
+        time.sleep(0.05)
     page = ui_client.get(location)
     assert page.status_code == 200
     assert "batch-progress" in page.text

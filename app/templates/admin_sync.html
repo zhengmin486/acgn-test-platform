@@ -225,7 +225,7 @@
                 <p class="text-muted small mb-2">最近 {{ runs|length }} 条（共 {{ runs_total }} 条），最新在前。</p>
                 {% if runs %}
                 <div class="table-responsive">
-                    <table class="table table-sm align-middle small mb-0">
+                    <table class="table table-sm align-middle small mb-0 sync-history-table">
                         <thead class="table-light">
                             <tr>
                                 <th>时间</th><th>数据源</th><th>模式</th><th>状态</th><th>范围</th><th></th>
@@ -235,8 +235,8 @@
                             {% for r in runs %}
                             <tr>
                                 <td class="text-nowrap">{{ r.started_at.strftime("%m-%d %H:%M") }}</td>
-                                <td class="text-nowrap">{{ task_labels.get(r.task_key, r.task_key) }}</td>
-                                <td>{{ mode_labels.get(r.mode, r.mode) }}</td>
+                                <td class="sync-task-cell" title="{{ task_labels.get(r.task_key, r.task_key) }}">{{ task_labels.get(r.task_key, r.task_key) }}</td>
+                                <td class="text-nowrap">{{ mode_labels.get(r.mode, r.mode) }}</td>
                                 <td>
                                     <span class="badge {{ status_badges.get(r.status, 'bg-secondary') }}">
                                         {{ status_labels.get(r.status, r.status) }}

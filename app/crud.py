@@ -3279,6 +3279,8 @@ def search_contents_page(
     sort: str | None = None,
     page: int = 1,
     page_size: int = 20,
+    ops_filter: str | None = None,
+    admin_sort: str | None = None,
 ) -> tuple[int, list[Content]]:
     """分页搜索内容：关键词、类型、标签、作者、年份与题材意图可叠加，返回 (总数, 当前页)。
 
@@ -3288,6 +3290,9 @@ def search_contents_page(
     season_number 由查询理解层（app/search_query）解析后传入。
     media / source_material 是形式载体（TV / 漫画改…），走 contents 列；
     sort 为显式排序（rating / favorites / newest），None 表示默认序。
+    ops_filter / admin_sort 供后台管理列表使用（前台不传，行为不变）：
+    - ops_filter：no_cover（无封面）/ no_bangumi（未绑 Bangumi）/ no_rating（无评分人数）；
+    - admin_sort：newest（最近收录，id 倒序）/ oldest（最早收录）/ rating_desc（评分优先）。
     """
     stmt = _content_search_stmt(
         keyword,
@@ -3300,8 +3305,22 @@ def search_contents_page(
         season_number,
         media,
         source_material,
-        sort,
+        None if admin_sort else sort,
     )
+    if ops_filter == "no_cover":
+        stmt = stmt.where(Content.image_url.is_(None))
+    elif ops_filter == "no_bangumi":
+        stmt = stmt.where(Content.bangumi_id.is_(None))
+    elif ops_filter == "no_rating":
+        stmt = stmt.where(
+            or_(Content.rating_count.is_(None), Content.rating_count == 0)
+        )
+    if admin_sort == "newest":
+        stmt = stmt.order_by(None).order_by(Content.id.desc())
+    elif admin_sort == "oldest":
+        stmt = stmt.order_by(None).order_by(Content.id.asc())
+    elif admin_sort == "rating_desc":
+        stmt = stmt.order_by(None).order_by(Content.rating.desc(), Content.id.desc())
     # 计数子查询去掉 ORDER BY 让 SQLite 能扁平化：否则它会把整张 contents
     # （含 summary / aliases 等大文本列）全字段物化成临时表再数行数，耗时随
     # 作品文本量暴涨。排序只影响取数、不影响总数，去掉零副作用（2026-10-26）。
@@ -5640,12 +5659,21 @@ def update_user_privacy(
     show_bio_public: bool,
     show_collections_public: bool,
     show_reviews_public: bool,
+    message_policy: str | None = None,
+    notify_reply: bool | None = None,
+    notify_vote: bool | None = None,
 ) -> None:
-    """保存公开主页隐私开关（四个布尔一起落库）。"""
+    """保存公开主页与消息隐私开关；可选消息参数为 None 时保持原值（兼容旧调用）。"""
     account.profile_public = bool(profile_public)
     account.show_bio_public = bool(show_bio_public)
     account.show_collections_public = bool(show_collections_public)
     account.show_reviews_public = bool(show_reviews_public)
+    if message_policy is not None:
+        account.message_policy = message_policy
+    if notify_reply is not None:
+        account.notify_reply = bool(notify_reply)
+    if notify_vote is not None:
+        account.notify_vote = bool(notify_vote)
     db.commit()
 
 
@@ -6633,6 +6661,99 @@ def mark_reviewed_submissions_read(
     db.commit()
 
 
+def admin_update_content_direct(
+    db: Session,
+    content: Content,
+    *,
+    title: str,
+    content_type: str,
+    summary: str,
+    year=None,
+    media=None,
+    episodes=None,
+    source_material=None,
+    tags: list[str] | None = None,
+    actor_id: int,
+    reason: str = "",
+) -> tuple[ContentSubmission | None, str | None]:
+    """后台直接编辑作品并立即生效（staff 专用，免走提案待审队列）。
+
+    落地口径与 decide_content_submission 对齐：
+    - 字段格式复用 _normalize_content_fields；评分不允许手填（外部数据源统计口径）。
+    - 编辑表单预填当前值，四个客观字段留空即「清空为未指定」（落 NULL），
+      并全部记入 content.manual_fields，防止 Bangumi 补全重跑把人工修正/清空冲掉。
+    - 同时落一条 status='approved' 的 ContentSubmission 备查（存 base_snapshot 与实际终值），
+      但**不经过 submit_content**：不占提交人每小时防刷配额、不产生 pending 待审计数；
+      user_read_at 直接置为当前时间，避免操作人个人空间冒出「未读审核结果」提示。
+    """
+    values, error = _normalize_content_fields(
+        title,
+        content_type,
+        summary,
+        year=year,
+        media=media,
+        episodes=episodes,
+        source_material=source_material,
+    )
+    if error:
+        return None, error
+    duplicate = find_content_by_title(db, values["title"])
+    if duplicate is not None and duplicate.id != content.id:
+        return None, (
+            f"标题与库中另一部作品「{duplicate.title}」（#{duplicate.id}）同名，未保存"
+        )
+    try:
+        norm_reason = _normalize_submission_reason(reason)
+    except ValueError as exc:
+        return None, str(exc)
+    norm_tags = normalize_tag_names(tags or [])[:MAX_CONTENT_TAGS]
+
+    before = submission_baseline(content)
+    now = datetime.now()
+
+    content.title = values["title"]
+    content.type = values["content_type"]
+    content.summary = values["summary"]
+    manual = list(content.manual_fields or [])
+    for col in SUBMISSION_META_MANUAL_FIELDS:
+        setattr(content, col, values[col])
+        if col not in manual:
+            manual.append(col)
+    content.manual_fields = sorted(manual)
+    cleared = [col for col in SUBMISSION_META_MANUAL_FIELDS if values[col] is None]
+
+    row = ContentSubmission(
+        user_id=actor_id,
+        kind="update",
+        content_id=content.id,
+        title=content.title,
+        content_type=content.type,
+        summary=content.summary,
+        rating=content.rating or 0.0,
+        year=content.year,
+        media=content.media,
+        episodes=content.episodes,
+        source_material=content.source_material,
+        status="approved",
+        reviewer_id=actor_id,
+        reviewed_at=now,
+        review_note="后台直接修改（免审生效）",
+        applied_content_id=content.id,
+        base_snapshot=before,
+        clear_fields=cleared,
+        reason=norm_reason or "后台直接编辑",
+        tags=norm_tags,
+        user_read_at=now,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    if tags is not None:
+        replace_content_tags(db, content.id, norm_tags)
+    db.refresh(content)
+    return row, None
+
+
 def decide_content_submission(
     db: Session,
     submission_id: int,
@@ -6703,6 +6824,9 @@ def decide_content_submission(
 
     if not approve:
         row.cover_image_url = None
+        from app import messaging
+
+        messaging.notify_submission_decided(db, row, approve=False, note=note_text)
         db.commit()
         if staged_cover:
             media.remove_cover_file(staged_cover)
@@ -6805,6 +6929,9 @@ def decide_content_submission(
 
     # 把提案快照列在内存里也同步好，保证 db.refresh 后对象一致。
     row.status = new_status
+    from app import messaging
+
+    messaging.notify_submission_decided(db, row, approve=True, note=note_text)
     db.commit()
     if final_tags is not None:
         replace_content_tags(db, row.applied_content_id, final_tags)
@@ -7775,7 +7902,7 @@ def latest_password_reset_created_at(db: Session, user_id: int) -> datetime | No
 
 
 def mark_email_verified(db: Session, user: User) -> User:
-    """将账号标记为邮箱已验证（找回密码成功时顺带完成验证）。"""
+    """将账号标记为邮箱已验证并记录验证时间（邮件确认 / 找回密码 / 管理员放行共用）。"""
     now = datetime.now()
     user.email_verified = True
     user.email_verified_at = now
@@ -7817,15 +7944,6 @@ def set_user_password(db: Session, user: User, password: str, token: str) -> boo
         row.consumed_at = now
     db.commit()
     return True
-
-
-def mark_email_verified(db: Session, user: User) -> User:
-    """管理员手动放行：直接把账号标记为已验证。"""
-    user.email_verified = True
-    user.email_verified_at = datetime.now()
-    db.commit()
-    db.refresh(user)
-    return user
 
 
 def set_password(db: Session, user: User, password: str) -> User:
@@ -8100,6 +8218,31 @@ def set_case_enabled(db: Session, case: TestCase, enabled: bool) -> TestCase:
     db.commit()
     db.refresh(case)
     return case
+
+
+def set_cases_enabled(db: Session, ids: list[int], enabled: bool) -> tuple[int, int]:
+    """批量启停用例，返回 (实际变更条数, 跳过条数)。
+
+    启用只作用于 case_status 为 active 的用例：待确认 / 探测中 / 已驳回的用例
+    即使 enabled=True 也不会进批次，跳过它们并在页面上告知，避免「显示启用却不执行」。
+    停用对全部选中用例生效。
+    """
+    wanted = set(ids)
+    if not wanted:
+        return 0, 0
+    changed = 0
+    skipped = 0
+    for case in list_cases(db):
+        if case.id not in wanted:
+            continue
+        if enabled and (case.case_status or "active") != CASE_STATUS_ACTIVE:
+            skipped += 1
+            continue
+        if case.enabled != enabled:
+            case.enabled = enabled
+            changed += 1
+    db.commit()
+    return changed, skipped
 
 
 def create_case(db: Session, data: TestCaseCreate, source: str = CASE_SOURCE_MANUAL,
@@ -8847,11 +8990,6 @@ def list_sync_task_runs(
 def count_contents(db: Session) -> int:
     """作品（内容）总条数。"""
     return db.scalar(select(func.count()).select_from(Content)) or 0
-
-
-def count_articles(db: Session) -> int:
-    """资讯总条数（含未发布）。"""
-    return db.scalar(select(func.count()).select_from(Article)) or 0
 
 
 def count_schedules(db: Session) -> int:

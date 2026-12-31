@@ -46,7 +46,7 @@
 </div>
 
 {% if not submissions %}
-<div class="detail-empty">当前没有符合条件的作品申请。</div>
+<div class="detail-empty detail-empty--compact">当前没有符合条件的作品申请。</div>
 {% else %}
 <div class="admin-panel" data-admin-scope data-bulk-form="bulk-approve,bulk-reject" data-page-size="20">
 {# 勾选框在表格里，用 form 属性挂到「通过」表单上（无 JS 时也能批量通过）；

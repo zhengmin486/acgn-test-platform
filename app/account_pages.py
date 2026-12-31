@@ -31,7 +31,7 @@ from fastapi import APIRouter, Depends, Form, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy.orm import Session
 
-from app import crud, mailer, sms
+from app import crud, mailer, messaging, sms
 from app.auth import LoginRequired, require_login_page, validate_email
 from app.config import settings
 from app.page_common import DbSession, templates
@@ -57,6 +57,7 @@ PROFILE_MESSAGES: dict[str, tuple[str, str]] = {
 
 PRIVACY_MESSAGES: dict[str, tuple[str, str]] = {
     "saved": ("success", "公开与隐私设置已保存。"),
+    "policy_invalid": ("danger", "私信接收范围取值无效，未做任何修改。"),
 }
 
 SECURITY_MESSAGES: dict[str, tuple[str, str]] = {
@@ -221,6 +222,15 @@ def privacy_page(request: Request, db: DbSession):
             "account": account,
             "active_tab": "privacy",
             "flash": _flash(PRIVACY_MESSAGES, request.query_params.get("msg")),
+            "message_policy_labels": messaging.MESSAGE_POLICY_LABELS,
+            "message_policy_hints": messaging.MESSAGE_POLICY_HINTS,
+            "blocked_users": messaging.list_blocked_users(db, account.id),
+            "block_feedback": (
+                ("success", "已加入私信黑名单。") if request.query_params.get("block_ok") == "1"
+                else ("success", "已移出私信黑名单。") if request.query_params.get("unblock_ok") == "1"
+                else ("danger", request.query_params.get("block_err", "")[:200])
+                if request.query_params.get("block_err") else None
+            ),
         },
     )
 
@@ -237,9 +247,22 @@ def update_privacy(
     show_bio_public: str = Form(default=""),
     show_collections_public: str = Form(default=""),
     show_reviews_public: str = Form(default=""),
+    message_settings_present: str = Form(default=""),
+    message_policy: str = Form(default=""),
+    notify_reply: str = Form(default=""),
+    notify_vote: str = Form(default=""),
 ):
-    """保存公开主页隐私开关：四个复选框一起落库，未勾选即关闭。"""
+    """保存公开主页与消息隐私开关；未带消息分组标记的旧表单只更新原四项开关。"""
     account = _current_account(request, db)
+    policy: str | None = None
+    notify_reply_value: bool | None = None
+    notify_vote_value: bool | None = None
+    if _truthy_form(message_settings_present):
+        if message_policy not in messaging.MESSAGE_POLICIES:
+            return RedirectResponse("/settings/privacy?msg=policy_invalid", status_code=303)
+        policy = message_policy
+        notify_reply_value = _truthy_form(notify_reply)
+        notify_vote_value = _truthy_form(notify_vote)
     crud.update_user_privacy(
         db,
         account,
@@ -247,6 +270,9 @@ def update_privacy(
         show_bio_public=_truthy_form(show_bio_public),
         show_collections_public=_truthy_form(show_collections_public),
         show_reviews_public=_truthy_form(show_reviews_public),
+        message_policy=policy,
+        notify_reply=notify_reply_value,
+        notify_vote=notify_vote_value,
     )
     return RedirectResponse("/settings/privacy?msg=saved", status_code=303)
 

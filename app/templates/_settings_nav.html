@@ -2,14 +2,21 @@
    管「人」与「准入」：账号验证 / 注册邀请码 / 角色管理（仅站长）。
    内容数据运营在 /manage 下，见 _manage_nav.html。 #}
 {% set settings_path = request.url.path %}
-<ul class="nav data-subnav mb-3">
+<ul class="nav data-subnav mb-3 flex-nowrap">
+    <li class="nav-item">
+        <a class="nav-link{% if settings_path == '/admin' %} active{% endif %}" href="/admin">总览</a>
+    </li>
     <li class="nav-item">
         <a class="nav-link{% if settings_path.startswith('/admin/accounts') %} active{% endif %}"
-           href="/admin/accounts">账号验证</a>
+           href="/admin/accounts">账号验证{% if manage_badges is defined and manage_badges and manage_badges.accounts %}<span class="badge text-bg-warning ms-1" title="待完成邮箱验证">{{ manage_badges.accounts }}</span>{% endif %}</a>
     </li>
     <li class="nav-item">
         <a class="nav-link{% if settings_path.startswith('/admin/invites') %} active{% endif %}"
            href="/admin/invites">注册邀请码</a>
+    </li>
+    <li class="nav-item">
+        <a class="nav-link{% if settings_path.startswith('/admin/notifications') %} active{% endif %}"
+           href="/admin/notifications">系统通知</a>
     </li>
     {% if current_user and current_user.is_owner %}
     <li class="nav-item">

@@ -32,7 +32,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 from app.config import settings
 
@@ -55,7 +55,7 @@ class MediaError(RuntimeError):
 class UploadError(MediaError):
     """上传校验失败：空文件 / 超限 / 非图片 / 无法解码。
 
-    code 供页面回显定位原因（too_big / not_image / corrupt / empty）。
+    code 供页面回显定位原因（too_big / pixel_limit / not_image / corrupt / empty）。
     """
 
     def __init__(self, message: str, code: str = "invalid"):
@@ -74,8 +74,8 @@ def cover_root() -> Path:
     return root
 
 
-# 头像统一正方形尺寸（页面最大显示 96px，256 足够 2x 屏）。
-AVATAR_SIZE = 256
+# 头像统一正方形尺寸（512 兼顾高清屏与大图预览，压成 WebP 后单张通常只有几十 KB）。
+AVATAR_SIZE = 512
 
 
 def avatar_root() -> Path:
@@ -150,6 +150,25 @@ def sniff_image(data: bytes) -> str | None:
         return "webp"
     if data.startswith((b"GIF87a", b"GIF89a")):
         return "gif"
+    return None
+
+
+def sniff_avatar_image(data: bytes) -> str | None:
+    """头像上传专用的格式识别：在通用 jpeg/png/webp/gif 基础上额外认 BMP 和 AVIF。
+
+    单独开一个函数而不改 sniff_image：封面按需下载与资讯落盘对返回值有各自的扩展名
+    映射，只给头像用（头像最终一律重编码成 WebP 落盘，不会把 BMP/AVIF 原样外发）。
+    """
+    basic = sniff_image(data)
+    if basic is not None:
+        return basic
+    if data.startswith(b"BM") and len(data) >= 26:
+        return "bmp"
+    # AVIF 是 ISO-BMFF 容器：第 4–8 字节为 ftyp，后面主品牌或兼容品牌带 avif/avis。
+    if len(data) >= 16 and data[4:8] == b"ftyp" and (
+        data[8:12] in (b"avif", b"avis") or b"avif" in data[8:40]
+    ):
+        return "avif"
     return None
 
 
@@ -275,27 +294,53 @@ def _square(image: Image.Image) -> Image.Image:
     return image.crop((left, top, left + side, top + side))
 
 
+def _has_alpha(image: Image.Image) -> bool:
+    return image.mode in ("RGBA", "LA") or (image.mode == "P" and "transparency" in image.info)
+
+
+def _open_avatar_image(data: bytes) -> Image.Image:
+    """解码头像原图：在 load() 前按像素数拦超限，避免超大图一次性吃满内存。"""
+    image = Image.open(io.BytesIO(data))
+    max_pixels = max(1, int(settings.avatar_max_pixels))
+    if image.width * image.height > max_pixels:
+        raise UploadError("图片分辨率过大（超过像素上限），请先缩小后再上传", "pixel_limit")
+    if getattr(image, "is_animated", False):
+        image.seek(0)
+    image.load()
+    return image
+
+
 def save_avatar(data: bytes, user_id: int) -> str:
     """校验并落盘用户头像，返回站内地址 /avatars/<文件名>。
 
-    与封面上传同一套校验（大小 -> 魔术字节 -> 实际解码）；服务端生成文件名、
-    居中裁方、缩到 256×256 后编 WebP，避免原图直接上站。
+    校验顺序：大小 -> 头像格式白名单（JPEG/PNG/WebP/GIF/AVIF/BMP）-> 像素上限与实际解码；
+    随后按 EXIF 方向转正、取首帧、保留透明通道（不贴白底）裁方并缩到 512×512 编 WebP。
+    前端已裁剪压缩的小图走同一管线时居中方裁为恒等变换，幂等无副作用。
     """
     if not data:
         raise UploadError("没有选择要上传的图片", "empty")
     limit = settings.avatar_upload_max_bytes
     if len(data) > limit:
-        raise UploadError(f"头像不能超过 {limit // (1024 * 1024)} MB", "too_big")
-    image_format = sniff_image(data)
+        raise UploadError(f"头像原图不能超过 {limit // (1024 * 1024)} MB", "too_big")
+    image_format = sniff_avatar_image(data)
     if image_format is None:
-        raise UploadError("只支持 JPEG / PNG / WebP / GIF 格式的图片", "not_image")
+        raise UploadError(
+            "只支持 JPEG / PNG / WebP / GIF / AVIF / BMP 格式的图片（HEIC 请先转为 JPG）",
+            "not_image",
+        )
     try:
-        image = _open_image(data)
+        image = _open_avatar_image(data)
+    except UploadError:
+        raise
+    except Image.DecompressionBombError as exc:
+        raise UploadError("图片分辨率过大，请先缩小后再上传", "pixel_limit") from exc
     except Exception as exc:
         raise UploadError("图片文件无法解码，可能已损坏", "corrupt") from exc
 
     try:
-        square = _square(_flatten(image)).resize(
+        oriented = ImageOps.exif_transpose(image)
+        prepared = oriented.convert("RGBA") if _has_alpha(oriented) else oriented.convert("RGB")
+        square = _square(prepared).resize(
             (AVATAR_SIZE, AVATAR_SIZE), Image.Resampling.LANCZOS
         )
         payload = _encode_webp(square, 88)

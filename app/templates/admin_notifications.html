@@ -1,0 +1,78 @@
+{% extends "base_content.html" %}
+{% block title %}站点设置 · 系统通知{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-end gap-2 mb-3">
+    <div>
+        <h1 class="h3 mb-1 section-heading">系统通知</h1>
+        <p class="text-muted small mb-0">发送审核、维护公告或定向提醒到用户的「消息中心 → 通知」。站内通知不受私信开关影响。</p>
+    </div>
+    <a class="btn btn-outline-secondary btn-sm" href="/admin">返回站点设置</a>
+</div>
+
+{% include "_settings_nav.html" %}
+
+{% if error %}<div class="alert alert-danger py-2">{{ error }}</div>{% endif %}
+{% if sent %}
+<div class="alert alert-success py-2">
+    已发送 {{ sent }} 条系统通知{% if missing %}；未找到用户名：{{ missing }}{% endif %}。
+</div>
+{% elif missing %}
+<div class="alert alert-warning py-2">没有发送成功的接收人，未找到用户名：{{ missing }}</div>
+{% endif %}
+
+<div class="card app-card mb-4">
+    <div class="card-header bg-white fw-semibold">发送系统通知</div>
+    <div class="card-body">
+        <form method="post" action="/admin/notifications">
+            <div class="mb-3">
+                <label class="form-label small fw-semibold" for="sys-usernames">接收人用户名</label>
+                <textarea class="form-control form-control-sm" id="sys-usernames" name="usernames" rows="2"
+                          placeholder="填一个或多个用户名，可用空格、逗号或换行分隔（单次最多 100 人）">{{ prefill_usernames }}</textarea>
+            </div>
+            <div class="form-check form-switch mb-3">
+                <input class="form-check-input" type="checkbox" role="switch" id="sys-all" name="all_users" value="1">
+                <label class="form-check-label" for="sys-all">发送给全体用户（忽略上方用户名列表）</label>
+            </div>
+            <div class="mb-3">
+                <label class="form-label small fw-semibold" for="sys-title">通知标题</label>
+                <input class="form-control form-control-sm" id="sys-title" type="text" name="title"
+                       maxlength="{{ max_title }}" required placeholder="例如：今晚 23:30 例行维护约 10 分钟">
+            </div>
+            <div class="mb-3">
+                <label class="form-label small fw-semibold" for="sys-body">通知正文（{{ max_body }} 字以内）</label>
+                <textarea class="form-control form-control-sm" id="sys-body" name="body" rows="4"
+                          maxlength="{{ max_body }}" required placeholder="写清楚发生了什么、用户需要做什么。"></textarea>
+            </div>
+            <div class="mb-3">
+                <label class="form-label small" for="sys-link">点击后跳转链接（可选，站内路径）</label>
+                <input class="form-control form-control-sm" id="sys-link" type="text" name="link_url"
+                       maxlength="500" placeholder="例如 /schedule，留空跳到消息中心">
+            </div>
+            <button class="btn btn-primary btn-sm" type="submit"
+                    data-confirm="确定发送这条系统通知吗？勾选全体发送时会推送给所有注册用户。"
+                    data-confirm-title="发送系统通知">发送通知</button>
+        </form>
+    </div>
+</div>
+
+<h2 class="h5 section-heading mb-2">最近发出的系统通知（最近 50 条）</h2>
+{% if recent_items %}
+<div class="list-group">
+    {% for item in recent_items %}
+    {% set n = item.notification %}
+    <div class="list-group-item">
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 small text-muted mb-1">
+            <span>发给 <strong>{{ item.recipient_username }}</strong> · 操作人 {{ item.sender_username }}</span>
+            <span>{{ n.created_at.strftime('%Y-%m-%d %H:%M:%S') }} · {{ '未读' if not n.is_read else '已读' }}</span>
+        </div>
+        <div class="fw-semibold">{{ n.title }}</div>
+        <div class="small mt-1">{{ n.body }}</div>
+        {% if n.link_url %}<div class="small text-muted mt-1">链接：<code>{{ n.link_url }}</code></div>{% endif %}
+    </div>
+    {% endfor %}
+</div>
+{% else %}
+<div class="detail-empty">还没有发送过系统通知。</div>
+{% endif %}
+{% endblock %}

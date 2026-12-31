@@ -478,7 +478,8 @@ def _build_case_set(entries: list[dict], eligible_ids: list[int]) -> str:
     }, ensure_ascii=False)
 
 
-def run_batch(db: Session, batch: ExecutionBatch | None = None) -> ExecutionBatch:
+def run_batch(db: Session, batch: ExecutionBatch | None = None,
+              case_ids: list[int] | None = None) -> ExecutionBatch:
     """把全部启用用例作为一批执行；返回带统计的批次。
 
     每条用例独立执行并立即落库：单条失败/异常只影响该条记录，
@@ -491,6 +492,8 @@ def run_batch(db: Session, batch: ExecutionBatch | None = None) -> ExecutionBatc
 
     0005：可传入已创建的 ``batch``（异步调度器先落一条 status=running 的批次），
     便于后台线程执行并在页面实时看到进度；不传则维持原有同步建批行为。
+    ``case_ids`` 不为 None 时只把该 ID 集合内的用例纳入批次底稿（勾选批量执行），
+    未选中的用例不进 entries 也不计入 eligible_count。
     """
     # auto 用例的身份跟随路由守卫纠正一次（幂等）：回填默认值是 staff，
     # 但 owner-only 路由用 staff 跑必然 403，不能等用户点「从接口清单生成」才修。
@@ -510,7 +513,10 @@ def run_batch(db: Session, batch: ExecutionBatch | None = None) -> ExecutionBatc
     entries: list[dict] = []
     eligible_ids: list[int] = []
     candidates: list[TestCase] = []
+    wanted_ids = set(case_ids) if case_ids is not None else None
     for case in all_cases:
+        if wanted_ids is not None and case.id not in wanted_ids:
+            continue
         status = case.case_status or "active"
         if status == "active" and case.enabled:
             eligible_ids.append(case.id)

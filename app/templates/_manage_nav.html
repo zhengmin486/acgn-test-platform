@@ -1,11 +1,15 @@
 {# 内容管理二级导航（内容平台 → 内容管理，/manage/*）。
-   只列内容数据运营相关的页面；账号 / 邀请码 / 角色属于「站点设置」，
-   见 _settings_nav.html。本导航只出现在继承 base_content.html 的页面里。 #}
+   11 个入口按职责分四组，避免一排 11 个平级胶囊既难扫读、移动端又折成四行。
+   桌面端单行紧凑排列；窄屏横向滑动（见 style.css 的 .data-subnav 媒体查询）。
+   账号 / 邀请码 / 角色属于「站点设置」，见 _settings_nav.html。 #}
 {% set admin_path = request.url.path %}
-<ul class="nav data-subnav mb-3">
+{% set badges = manage_badges if manage_badges is defined and manage_badges else None %}
+{% set ugc_total = badges.ugc if badges else 0 %}
+<ul class="nav data-subnav mb-3 flex-nowrap">
     <li class="nav-item">
-        <a class="nav-link{% if admin_path == '/manage' %} active{% endif %}" href="/manage">总览</a>
+        <a class="nav-link{% if admin_path == '/manage' %} active{% endif %}" href="/manage" aria-current="{{ 'page' if admin_path == '/manage' else 'false' }}">总览</a>
     </li>
+    <li class="nav-item subnav-group" aria-hidden="true">数据</li>
     <li class="nav-item">
         <a class="nav-link{% if admin_path.startswith('/manage/contents') %} active{% endif %}"
            href="/manage/contents">作品数据</a>
@@ -22,10 +26,12 @@
         <a class="nav-link{% if admin_path.startswith('/manage/schedules') %} active{% endif %}"
            href="/manage/schedules">新番档期</a>
     </li>
+    <li class="nav-item subnav-group subnav-group-sep" aria-hidden="true">运营</li>
     <li class="nav-item">
         <a class="nav-link{% if admin_path.startswith('/manage/posters') %} active{% endif %}"
            href="/manage/posters">首页海报</a>
     </li>
+    <li class="nav-item subnav-group subnav-group-sep" aria-hidden="true">同步</li>
     <li class="nav-item">
         <a class="nav-link{% if admin_path == '/manage/sync' %} active{% endif %}"
            href="/manage/sync">数据同步</a>
@@ -38,12 +44,13 @@
         <a class="nav-link{% if admin_path.startswith('/manage/sync/runs') %} active{% endif %}"
            href="/manage/sync/runs">同步历史</a>
     </li>
+    <li class="nav-item subnav-group subnav-group-sep" aria-hidden="true">审核</li>
     <li class="nav-item">
         <a class="nav-link{% if admin_path.startswith('/manage/submissions') %} active{% endif %}"
-           href="/manage/submissions">作品审核</a>
+           href="/manage/submissions">作品审核{% if badges and badges.submissions %}<span class="badge text-bg-danger ms-1">{{ badges.submissions }}</span>{% endif %}</a>
     </li>
     <li class="nav-item">
         <a class="nav-link{% if admin_path.startswith('/manage/ugc') %} active{% endif %}"
-           href="/manage/ugc">社区审核{% if ugc_badges is defined and ugc_badges and ugc_badges.total %}<span class="badge bg-danger text-white ms-1" title="待审评价 / 评论与待处理举报">{{ ugc_badges.total }}</span>{% endif %}</a>
+           href="/manage/ugc">社区审核{% if ugc_total %}<span class="badge text-bg-danger ms-1" title="待审评价 / 评论与待处理举报">{{ ugc_total }}</span>{% endif %}</a>
     </li>
 </ul>

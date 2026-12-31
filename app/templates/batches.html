@@ -69,7 +69,17 @@
         <td>{{ b.total }}</td>
         <td>{{ b.passed }}</td>
         <td>{{ b.failed }}</td>
-        <td>{% if b.pass_rate is not none %}{{ b.pass_rate }}%{% else %}—{% endif %}</td>
+        <td>
+            {% set rate = batch_rates.get(b.id) %}
+            {% if rate is not none %}
+            <div class="rate-bar">
+                <div class="progress" role="progressbar" aria-valuenow="{{ rate }}" aria-valuemin="0" aria-valuemax="100" style="height:6px;">
+                    <div class="progress-bar {% if rate >= 95 %}bg-success{% elif rate >= 70 %}bg-warning{% else %}bg-danger{% endif %}" style="width: {{ rate }}%"></div>
+                </div>
+                <span class="small text-nowrap">{{ rate }}%</span>
+            </div>
+            {% else %}—{% endif %}
+        </td>
         <td><a class="btn btn-sm btn-outline-primary" href="/batches/{{ b.id }}">详情</a></td>
     </tr>
     {% endfor %}

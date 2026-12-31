@@ -59,13 +59,42 @@ def maybe_enforce_storage_caps() -> None:
 BASE_DIR = Path(__file__).resolve().parent
 
 
+def provide_admin_badges(request: Request, db: DbSession) -> None:
+    """后台路由级依赖：用请求自己的 db 会话算出待办角标并挂到 request.state。
+
+    不另开 SessionLocal 的原因：会话必须走 FastAPI 的 ``get_db`` 依赖，
+    测试环境通过 ``dependency_overrides[get_db]`` 覆盖临时库时，角标查的才是同一个库。
+    模板上下文处理器只读这里写好的结果，不重复查库；非后台路由不挂此依赖、零开销。
+    """
+    from app import crud, ugc
+
+    badges_ugc = ugc.count_ugc_admin_badges(db)
+    pending_sub = crud.count_content_submissions(db, status="pending")
+    unverified = len(crud.list_unverified_users(db))
+    request.state.ugc_badges = badges_ugc
+    request.state.manage_badges = {
+        "submissions": pending_sub,
+        "ugc": badges_ugc["total"],
+        "accounts": unverified,
+        "total": pending_sub + badges_ugc["total"],
+    }
+
+
 def _inject_current_user(request: Request) -> dict:
     """模板上下文注入当前登录用户，供两套布局渲染登录状态。
 
     当前用户由应用级依赖（app.auth.load_current_user）解析并写入
     request.state，这里只做读取，不重复查库、也不引入模块间循环依赖。
+    后台角标若已由 provide_admin_badges 依赖写入 request.state，一并透出给模板。
     """
-    return {"current_user": getattr(request.state, "current_user", None)}
+    ctx: dict = {
+        "current_user": getattr(request.state, "current_user", None),
+        "msg_unread": getattr(request.state, "msg_unread", None),
+    }
+    if hasattr(request.state, "manage_badges"):
+        ctx["manage_badges"] = request.state.manage_badges
+        ctx["ugc_badges"] = request.state.ugc_badges
+    return ctx
 
 
 templates = Jinja2Templates(

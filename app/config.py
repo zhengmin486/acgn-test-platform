@@ -171,6 +171,10 @@ class Settings(BaseSettings):
     # 命中复核词表后的动作："review"（转人工 pending，默认）或 "block"（直接拒绝）。
     ugc_sensitive_word_action: str = "review"
 
+    # ---------- 站内消息与私信 ----------
+    # 私信总开关：False 时所有私信发送被拒绝（已有历史消息仍可查看），可一键回滚。
+    private_messages_enabled: bool = True
+
     # ---------- 数据库结构迁移（Alembic） ----------
     # 服务启动（导入 app.main）时是否自动把数据库结构迁移到最新版本：
     # - True（默认）：本地开发与单机部署省心，启动时带跨进程锁执行迁移；
@@ -206,8 +210,11 @@ class Settings(BaseSettings):
     # ---------- 用户头像 ----------
     # 头像文件目录（挂到 /avatars）；默认在项目内，也可指到其它盘符。
     avatar_storage_dir: str = "app/static/avatars"
-    # 上传原图大小上限：头像会被裁成 256×256 WebP，2MB 足够。
-    avatar_upload_max_bytes: int = 2 * 1024 * 1024
+    # 上传原图大小上限：前端选图后先在浏览器裁剪压成 512 WebP（通常几十 KB）再传；
+    # 这里是「无 JS / 前端回退原图直传」的兜底上限，放宽到 10MB 兼容手机原图与高清立绘。
+    avatar_upload_max_bytes: int = 10 * 1024 * 1024
+    # 解码像素数上限（防解压炸弹把 2C2G 小内存机器打爆，默认 5000 万像素，超出不解码直接拒）。
+    avatar_max_pixels: int = 50_000_000
 
     # ---------- 资讯图片 ----------
     # 资讯正文图与头图的本地目录（挂到 /article-images）；相对路径按项目根解析。

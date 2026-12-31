@@ -67,8 +67,92 @@
                 <strong>以下信息永远不会出现在公开主页：</strong>性别、生日、所在地、邮箱、手机号、浏览记录、账号安全设置。
             </div>
 
+            <hr class="my-3">
+            <h2 class="h6 fw-semibold mb-2">私信接收范围</h2>
+            <input type="hidden" name="message_settings_present" value="1">
+            <div class="d-flex flex-column gap-2 mb-3">
+                {% for value, label in message_policy_labels.items() %}
+                <div class="form-check">
+                    <input class="form-check-input" type="radio" name="message_policy" value="{{ value }}"
+                           id="mp-{{ value }}" {% if account.message_policy == value %}checked{% endif %}>
+                    <label class="form-check-label" for="mp-{{ value }}">
+                        <span class="fw-semibold">{{ label }}</span>
+                        <span class="d-block small text-muted">{{ message_policy_hints[value] }}</span>
+                    </label>
+                </div>
+                {% endfor %}
+            </div>
+            <p class="small text-muted mb-3">无论选哪一档，黑名单中的用户都发不了私信；「对方回复前限 1 条」只对陌生人首信生效，管理员主动处理反馈时不受条数限制。</p>
+
+            <h2 class="h6 fw-semibold mb-2">通知开关</h2>
+            <div class="form-check form-switch mb-2">
+                <input class="form-check-input" type="checkbox" role="switch" id="nf-reply"
+                       name="notify_reply" value="1" {% if account.notify_reply %}checked{% endif %}>
+                <label class="form-check-label" for="nf-reply">
+                    接收评论与回复提醒
+                    <span class="d-block small text-muted">有人回复你的评论或在「你的评价」下留言时通知你。</span>
+                </label>
+            </div>
+            <div class="form-check form-switch mb-3">
+                <input class="form-check-input" type="checkbox" role="switch" id="nf-vote"
+                       name="notify_vote" value="1" {% if account.notify_vote %}checked{% endif %}>
+                <label class="form-check-label" for="nf-vote">
+                    接收点赞提醒
+                    <span class="d-block small text-muted">你的评价或评论收到点赞时通知你（同一用户对同一内容只提醒一次）。</span>
+                </label>
+            </div>
+            <p class="small text-muted mb-3">内容审核结果、禁言通知、投稿审核结果、管理员系统通知与私信提醒始终送达，不会被打扰开关拦截。</p>
+
             <button class="btn btn-primary btn-sm" type="submit">保存隐私设置</button>
         </form>
+    </div>
+</div>
+
+<div class="card app-card mt-3">
+    <div class="card-header bg-white d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <span class="fw-semibold">私信黑名单（{{ blocked_users|length }}）</span>
+        <span class="small text-muted">拉黑后双向都不能互发私信，不影响公开评论区互动</span>
+    </div>
+    <div class="card-body">
+        {% if block_feedback %}
+        <div class="alert alert-{{ block_feedback[0] }} py-2 small">{{ block_feedback[1] }}</div>
+        {% endif %}
+        <form method="post" action="/messages/blocks/block" class="row g-2 align-items-end mb-3">
+            <input type="hidden" name="next" value="/settings/privacy">
+            <div class="col-12 col-sm-6 col-md-4">
+                <label class="form-label small mb-1" for="block-username">拉黑指定用户</label>
+                <input class="form-control form-control-sm" id="block-username" type="text" name="username"
+                       maxlength="50" required placeholder="输入对方用户名">
+            </div>
+            <div class="col-12 col-sm-auto">
+                <button class="btn btn-outline-danger btn-sm" type="submit">加入黑名单</button>
+            </div>
+        </form>
+        {% if blocked_users %}
+        <ul class="list-group list-group-flush">
+            {% for row in blocked_users %}
+            <li class="list-group-item px-0 d-flex flex-wrap justify-content-between align-items-center gap-2">
+                <div>
+                    {% if row.user %}
+                    <a href="/users/{{ row.user.username | urlencode }}">{{ row.user.username }}</a>
+                    {% else %}
+                    <span class="text-muted">已注销/不存在的用户 #{{ row.block.blocked_id }}</span>
+                    {% endif %}
+                    <span class="text-muted small ms-2">{{ row.block.created_at.strftime('%Y-%m-%d %H:%M') }} 拉黑</span>
+                </div>
+                {% if row.user %}
+                <form method="post" action="/messages/blocks/unblock">
+                    <input type="hidden" name="username" value="{{ row.user.username }}">
+                    <input type="hidden" name="next" value="/settings/privacy">
+                    <button class="btn btn-outline-secondary btn-sm" type="submit">解除拉黑</button>
+                </form>
+                {% endif %}
+            </li>
+            {% endfor %}
+        </ul>
+        {% else %}
+        <p class="text-muted small mb-0">黑名单是空的。</p>
+        {% endif %}
     </div>
 </div>
 {% endblock %}

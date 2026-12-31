@@ -1,0 +1,149 @@
+{% extends "base_content.html" %}
+{# 作品后台直改页：仅 staff 可达（main.py 统一挂 require_admin_page） #}
+{% block title %}编辑作品 - {{ content.title }}{% endblock %}
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-1">
+    <h1 class="h3 mb-0 section-heading">编辑作品</h1>
+    <div class="d-flex gap-2">
+        <a class="btn btn-sm btn-outline-secondary" href="/contents/{{ content.id }}">前台查看</a>
+        <a class="btn btn-sm btn-outline-primary" href="/manage/contents">返回作品列表</a>
+    </div>
+</div>
+<p class="text-muted small mb-3">
+    #{{ content.id }} · 保存后立即写入内容库，不需要再提交申请或走一遍审核；历史会记入作品审核的「已通过」备查记录。
+</p>
+{% include "_manage_nav.html" %}
+
+{% if saved %}
+<div class="alert alert-success py-2">已保存并立即生效。客观信息已加入人工保护名单，后续 Bangumi 同步不会覆盖。</div>
+{% endif %}
+{% if cover == 'ok' %}
+<div class="alert alert-success py-2">封面已更新。</div>
+{% elif cover == 'error' %}
+<div class="alert alert-danger py-2">封面更新失败（{{ cover_why or '文件无效或过大' }}），请检查图片格式与大小后重试。</div>
+{% endif %}
+{% if error %}
+<div class="alert alert-danger py-2">{{ error }}</div>
+{% endif %}
+
+<div class="row g-3">
+    <div class="col-lg-8">
+        <div class="card app-card">
+            <div class="card-body">
+                <form method="post" action="/manage/contents/{{ content.id }}/edit" class="row g-3">
+                    <div class="col-md-8">
+                        <label class="form-label" for="edit-title">标题 <span class="text-danger">*</span></label>
+                        <input class="form-control" id="edit-title" name="title" maxlength="200"
+                               value="{{ values.title }}" required>
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label" for="edit-type">类型 <span class="text-danger">*</span></label>
+                        <select class="form-select" id="edit-type" name="type" required>
+                            {% for code, label in type_labels.items() %}
+                            <option value="{{ code }}" {% if values.content_type == code %}selected{% endif %}>{{ label }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-12">
+                        <label class="form-label" for="edit-summary">简介 <span class="text-danger">*</span></label>
+                        <textarea class="form-control" id="edit-summary" name="summary" rows="5"
+                                  maxlength="2000" required>{{ values.summary }}</textarea>
+                        <div class="form-text">最多 2000 字。标题与简介不会被 Bangumi 自动补全覆盖；下方客观信息保存后也会加入保护名单。</div>
+                    </div>
+
+                    <div class="col-12"><hr class="my-1"><span class="small fw-semibold text-muted">客观信息（保存后计入人工保护名单）</span></div>
+                    <div class="col-6 col-md-3">
+                        <label class="form-label" for="edit-year">发行年份</label>
+                        <input class="form-control" id="edit-year" name="year" inputmode="numeric"
+                               placeholder="如 2024" value="{{ values.year }}">
+                    </div>
+                    <div class="col-6 col-md-3">
+                        <label class="form-label" for="edit-media">媒介</label>
+                        <select class="form-select" id="edit-media" name="media">
+                            <option value="">（未指定）</option>
+                            {% for m in media_choices %}
+                            <option value="{{ m }}" {% if values.media == m %}selected{% endif %}>{{ m }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-6 col-md-3">
+                        <label class="form-label" for="edit-episodes">话数</label>
+                        <input class="form-control" id="edit-episodes" name="episodes" inputmode="numeric"
+                               placeholder="如 12" value="{{ values.episodes }}">
+                    </div>
+                    <div class="col-6 col-md-3">
+                        <label class="form-label" for="edit-source">原作载体</label>
+                        <select class="form-select" id="edit-source" name="source_material">
+                            <option value="">（未指定）</option>
+                            {% for s in source_material_choices %}
+                            <option value="{{ s }}" {% if values.source_material == s %}selected{% endif %}>{{ s }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-12">
+                        <div class="form-text">留空即保存为「未指定」（清空该项），系统会记住这次人工清空，不会再用源站旧值自动填回。</div>
+                    </div>
+
+                    <div class="col-md-6">
+                        <label class="form-label" for="edit-tags">作品标签</label>
+                        <input class="form-control" id="edit-tags" name="tags" value="{{ values.tags }}"
+                               placeholder="用逗号分隔，如：校园, 恋爱, 日常">
+                        <div class="form-text">最多保留 5 个标签，保存后整体替换当前标签。</div>
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label" for="edit-reason">修改理由（选填）</label>
+                        <input class="form-control" id="edit-reason" name="reason" maxlength="500"
+                               value="{{ values.reason }}" placeholder="备查说明，如：修正错别字 / 合并重复信息">
+                    </div>
+
+                    <div class="col-12 d-flex flex-wrap align-items-center gap-2 pt-2">
+                        <button class="btn btn-primary" type="submit" name="next_action" value="stay">保存并继续编辑</button>
+                        <button class="btn btn-outline-primary" type="submit" name="next_action" value="list">保存并返回列表</button>
+                        <a class="btn btn-link text-muted" href="/manage/contents/{{ content.id }}/edit">放弃未保存修改</a>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-lg-4">
+        <div class="card app-card mb-3">
+            <div class="card-body">
+                <h2 class="h6 mb-3">封面图片</h2>
+                <div class="text-center mb-3">
+                    {% if content.image_url %}
+                    <img src="{{ thumb_src(content.image_url) }}" alt="当前封面"
+                         class="rounded border" style="max-width: 180px; width: 100%; height: auto;">
+                    {% else %}
+                    <div class="admin-thumb admin-thumb--empty mx-auto" style="width: 120px; height: 160px; font-size: 2rem;">
+                        {{ content.title[:1] }}
+                    </div>
+                    <p class="small text-muted mb-0 mt-2">当前没有本地封面</p>
+                    {% endif %}
+                </div>
+                <form method="post" action="/manage/contents/{{ content.id }}/cover" enctype="multipart/form-data">
+                    <input type="hidden" name="next" value="/manage/contents/{{ content.id }}/edit">
+                    <label class="form-label small" for="cover-file">上传新封面（替换当前）</label>
+                    <input class="form-control form-control-sm mb-2" id="cover-file" type="file" name="cover"
+                           accept="image/jpeg,image/png,image/webp,image/gif" required>
+                    <button class="btn btn-sm btn-outline-primary w-100" type="submit">上传并替换封面</button>
+                </form>
+            </div>
+        </div>
+
+        <div class="card app-card">
+            <div class="card-body">
+                <h2 class="h6 mb-2">只读统计信息</h2>
+                <dl class="row small mb-0">
+                    <dt class="col-5 text-muted fw-normal">Bangumi ID</dt>
+                    <dd class="col-7 mb-1">{{ content.bangumi_id or '未绑定' }}</dd>
+                    <dt class="col-5 text-muted fw-normal">外部评分</dt>
+                    <dd class="col-7 mb-1">{{ '%.1f'|format(content.rating) }}{% if content.rating_count %}（{{ content.rating_count }} 人）{% endif %}</dd>
+                    <dt class="col-5 text-muted fw-normal">评分来源</dt>
+                    <dd class="col-7 mb-0 text-muted">由 Bangumi 导入 / 补全维护，不在后台手改</dd>
+                </dl>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

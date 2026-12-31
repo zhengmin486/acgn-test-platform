@@ -717,6 +717,18 @@ class User(Base):
     pause_view_history: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="0"
     )
+    # --- 私信与通知偏好（Alembic 0006） ---
+    # message_policy：everyone（所有人可发，陌生人未获回复限 1 条）/
+    # replied（仅我曾回复过的人可发）/ none（关闭私信）。
+    message_policy: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="everyone", server_default="everyone"
+    )
+    notify_reply: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="1"
+    )
+    notify_vote: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="1"
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.now)
 
 
@@ -1766,4 +1778,105 @@ class UgcReport(Base):
     handled_by: Mapped[int | None] = mapped_column(Integer, nullable=True)
     handled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     handle_note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.now)
+
+
+class Notification(Base):
+    """站内通知：回复/评论、点赞、审核与投稿结果、管理员公告、新私信提醒。
+
+    - user_id 为接收人，actor_id 为触发人（系统/管理员公告可空）；
+    - object_type + object_id 指向事件来源（评论、评价、会话、投稿等），供去重合并使用；
+    - 新私信通知对「同一发信人 + 同一会话」只保留一条未读，再次来信时更新摘要与时间；
+    - 表关系沿用项目弱关联惯例：不建跨表外键，相关对象删除时由领域层清理。
+    """
+
+    __tablename__ = "notifications"
+    __table_args__ = (
+        Index("ix_notifications_user_read", "user_id", "is_read", "id"),
+        Index("ix_notifications_dedupe", "user_id", "kind", "object_type", "object_id"),
+        Index("ix_notifications_user_created", "user_id", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    actor_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    kind: Mapped[str] = mapped_column(String(30), nullable=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    body: Mapped[str] = mapped_column(String(500), nullable=False, default="", server_default="")
+    link_url: Mapped[str] = mapped_column(String(500), nullable=False, default="", server_default="")
+    object_type: Mapped[str] = mapped_column(String(30), nullable=False, default="", server_default="")
+    object_id: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    is_read: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.now)
+
+
+class PrivateConversation(Base):
+    """一对一私信会话：固定 user_low_id < user_high_id，两人至多一行。
+
+    - 已读游标用消息主键 id（单调递增，不受同一秒内时间戳相同影响）：
+      low_last_read_id / high_last_read_id 记录两位成员各自读到哪条；
+    - 清空记录同样按游标实现（low_cleared_id / high_cleared_id）：只从本人收件箱隐藏，
+      不删对方的历史消息；对方再发新消息时会话自动回到列表。
+    """
+
+    __tablename__ = "private_conversations"
+    __table_args__ = (
+        UniqueConstraint("user_low_id", "user_high_id", name="uq_private_conversations_pair"),
+        Index("ix_private_conversations_low_last", "user_low_id", "last_message_id"),
+        Index("ix_private_conversations_high_last", "user_high_id", "last_message_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_low_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    user_high_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    last_message_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    last_message_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_sender_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    low_last_read_id: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    high_last_read_id: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    low_cleared_id: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    high_cleared_id: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    created_by: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.now)
+
+
+class PrivateMessage(Base):
+    """私信消息：只归会话双方可见。
+
+    - status：normal 正常 / hidden 被管理员隐藏 / deleted 已删除；
+    - moderation_note == 'withdrawn' 的 deleted 表示发信人主动撤回（24 小时内可撤回），
+      正文留库供安全审计，前端只显示撤回占位；
+    - (sender_id, client_request_id) 唯一：与评论同一套幂等键，双击/刷新重提不产生重复消息。
+    """
+
+    __tablename__ = "private_messages"
+    __table_args__ = (
+        UniqueConstraint("sender_id", "client_request_id", name="uq_private_messages_sender_client_req"),
+        Index("ix_private_messages_conv_id", "conversation_id", "id"),
+        Index("ix_private_messages_sender_created", "sender_id", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    conversation_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    sender_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="normal", server_default="normal")
+    moderation_note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    client_request_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.now)
+
+
+class MessageBlock(Base):
+    """私信黑名单：blocker_id 拉黑 blocked_id；发送私信时双向任一命中即拒发。"""
+
+    __tablename__ = "message_blocks"
+    __table_args__ = (
+        UniqueConstraint("blocker_id", "blocked_id", name="uq_message_blocks_pair"),
+        Index("ix_message_blocks_blocked", "blocked_id", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    blocker_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    blocked_id: Mapped[int] = mapped_column(Integer, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.now)

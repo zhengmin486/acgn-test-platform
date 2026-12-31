@@ -628,6 +628,11 @@ class TestLegacySchemaMigration:
             "users.pause_view_history",
         }
         assert crud.ensure_ugc_columns(engine) == []
+        # 消息与私信列归 Alembic 0006 管理（不进冻结的 ensure_ugc_columns），极简表测试同样补齐后再查 ORM。
+        with engine.begin() as connection:
+            connection.execute(text("ALTER TABLE users ADD COLUMN message_policy VARCHAR(20) NOT NULL DEFAULT 'everyone'"))
+            connection.execute(text("ALTER TABLE users ADD COLUMN notify_reply BOOLEAN NOT NULL DEFAULT 1"))
+            connection.execute(text("ALTER TABLE users ADD COLUMN notify_vote BOOLEAN NOT NULL DEFAULT 1"))
 
         inspector = inspect(engine)
         columns = {column["name"] for column in inspector.get_columns("users")}

@@ -30,6 +30,7 @@ from app import (
     ingest_api,
     legacy_redirects,
     media,
+    messaging_pages,
     oauth,
     persona_pages,
     poster_admin,
@@ -53,7 +54,7 @@ from app.config import settings
 from app.database import SessionLocal, engine
 from app.logging_setup import configure_logging
 from app.anti_abuse import anti_abuse_middleware
-from app.page_common import templates
+from app.page_common import provide_admin_badges, templates
 
 logger = logging.getLogger(__name__)
 
@@ -162,23 +163,39 @@ app.include_router(submission_pages.router)
 app.include_router(cover_admin.router)
 # 首页海报轮播管理（/manage/posters，仅 staff）：全站名单的更新模式 / 频率 /
 # 手动指定与排序。与页面内手动浏览独立，见 app/home_posters.py。
-app.include_router(poster_admin.router, dependencies=[Depends(require_admin_page)])
+app.include_router(
+    poster_admin.router,
+    dependencies=[Depends(require_admin_page), Depends(provide_admin_badges)],
+)
 # 御宅成分检测（/me/persona）：登录用户绑定 Bangumi 用户名、同步公开收藏并生成画像。
 app.include_router(persona_pages.router)
 # 免登录试算（/persona）：引流入口，不写库、不建账号，只渲染当次结果。
 app.include_router(persona_pages.public_router)
 # 测试管理平台页面：仅管理员可访问（未登录跳登录页、越权 403）。
 app.include_router(testing_pages.router, dependencies=[Depends(require_admin_page)])
-# 内容管理页面（内容平台 → 内容管理，/manage/*）：同样仅管理员可访问。
-app.include_router(content_admin_pages.router, dependencies=[Depends(require_admin_page)])
+# 内容管理页面（内容平台 → 内容管理，/manage/*）：同样仅管理员可访问；
+# 登录后顺带计算导航待办角标（挂在 require_admin_page 之后，匿名请求不白查计数）。
+app.include_router(
+    content_admin_pages.router,
+    dependencies=[Depends(require_admin_page), Depends(provide_admin_badges)],
+)
 # 站点设置页面（内容平台 → 站点设置，/admin/*）：仅管理员可访问；
 # 角色管理在路由内再叠一层 require_owner_page（仅站长）。
-app.include_router(site_admin_pages.router, dependencies=[Depends(require_admin_page)])
+app.include_router(
+    site_admin_pages.router,
+    dependencies=[Depends(require_admin_page), Depends(provide_admin_badges)],
+)
 # 社区内容审核后台（内容管理 → 社区审核，/manage/ugc*）：仅管理员可访问。
-app.include_router(ugc_admin_pages.router, dependencies=[Depends(require_admin_page)])
+app.include_router(
+    ugc_admin_pages.router,
+    dependencies=[Depends(require_admin_page), Depends(provide_admin_badges)],
+)
 # UGC 社区页面：公开主页 / 评价详情（免登录）+ 评价/评论/点赞/举报写操作（需登录）。
 app.include_router(ugc_pages.public_router)
 app.include_router(ugc_pages.router)
+# 消息中心与一对一私信：页面 PRG + 轻量轮询 JSON（/api/messages/* 未登录 401）。
+app.include_router(messaging_pages.router)
+app.include_router(messaging_pages.api_router)
 # UGC 评论 JSON API：走主库 SQLAlchemy 存储（Alembic 0003 建表）与 app.ugc 分级审核。
 # 开关在 settings.ugc_comments_enabled（默认 True，可在 .env 设 UGC_COMMENTS_ENABLED=false 关闭）。
 app.include_router(

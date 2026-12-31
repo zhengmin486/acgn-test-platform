@@ -1,0 +1,48 @@
+/* 头像裁剪预览弹窗样式（独立文件，避免与 style.css 并行改动互相干扰） */
+
+.avatar-crop-stage {
+    position: relative;
+    width: 320px;
+    max-width: 100%;
+    aspect-ratio: 1 / 1;
+    margin: 0 auto;
+    overflow: hidden;
+    border-radius: 12px;
+    border: 1px solid #d7e6f5;
+    /* 棋盘格底：透明 PNG / WebP 头像能直观看出透明区域 */
+    background-color: #f8fafc;
+    background-image:
+        linear-gradient(45deg, #e2e8f0 25%, transparent 25%),
+        linear-gradient(-45deg, #e2e8f0 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, #e2e8f0 75%),
+        linear-gradient(-45deg, transparent 75%, #e2e8f0 75%);
+    background-size: 20px 20px;
+    background-position: 0 0, 0 10px, 10px -10px, -10px 0;
+    touch-action: none;
+    user-select: none;
+    cursor: grab;
+}
+
+.avatar-crop-stage.is-dragging {
+    cursor: grabbing;
+}
+
+.avatar-crop-stage canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+
+/* 圆形参考线：与站点 CSS border-radius: 50% 内切圆一致，圆圈外压暗即实际裁掉的部分 */
+.avatar-crop-circle-guide {
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    border: 1.5px solid rgba(255, 255, 255, 0.9);
+    box-shadow: 0 0 0 999px rgba(15, 23, 42, 0.32);
+    pointer-events: none;
+}
+
+.avatar-crop-hint {
+    min-height: 1.25rem;
+}

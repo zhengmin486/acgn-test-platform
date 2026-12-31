@@ -294,3 +294,31 @@ def test_0003_upgrade_and_downgrade_on_orm_schema(tmp_path, make_engine):
     assert "ugc_comments" in inspect(engine).get_table_names()
     assert "profile_public" in _columns(engine, "users")
     assert "ugc_score" in _columns(engine, "contents")
+
+
+def test_0006_messaging_upgrade_and_downgrade_roundtrip(tmp_path, make_engine):
+    """消息与私信四张新表及 users 三个偏好列随 0006 正确降级与恢复。"""
+    from alembic import command
+
+    engine = make_engine(tmp_path / "messaging_0006.db")
+    db_migrate.run_migrations(engine)
+    new_tables = {"notifications", "private_conversations", "private_messages", "message_blocks"}
+    assert new_tables <= set(inspect(engine).get_table_names())
+    assert {"message_policy", "notify_reply", "notify_vote"} <= _columns(engine, "users")
+
+    cfg = db_migrate._alembic_config()
+    with engine.connect() as conn:
+        cfg.attributes["connection"] = conn
+        command.downgrade(cfg, "0005")
+        if conn.in_transaction():
+            conn.commit()
+
+    assert new_tables.isdisjoint(inspect(engine).get_table_names())
+    assert "message_policy" not in _columns(engine, "users")
+    assert "notify_reply" not in _columns(engine, "users")
+    assert db_migrate.current_revision(engine) == "0005"
+
+    assert db_migrate.run_migrations(engine) == db_migrate.head_revision()
+    assert new_tables <= set(inspect(engine).get_table_names())
+    assert "created_by" in _columns(engine, "private_conversations")
+    assert {"message_policy", "notify_reply", "notify_vote"} <= _columns(engine, "users")

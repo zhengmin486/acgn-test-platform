@@ -5,7 +5,7 @@
 {% set enabled_count = all_cases | selectattr("enabled") | list | length %}
 {% set disabled_count = total - enabled_count %}
 {% set methods = all_cases | map(attribute="method") | unique | list %}
-{% set filtering = filter and (filter.q or filter.method or filter.enabled) %}
+{% set filtering = filter and (filter.q or filter.method or filter.enabled or filter.path_prefix) %}
 
 <div class="d-flex flex-wrap justify-content-between align-items-end gap-2 mb-3">
     <h1 class="h3 mb-0 section-heading">测试用例管理</h1>
@@ -29,6 +29,7 @@
 <div class="alert alert-warning py-2 mb-3">{{ generated.error }}</div>
 {% endif %}
 {% if error %}<div class="alert alert-danger py-2 mb-3">{{ error }}</div>{% endif %}
+{% if batch_msg %}<div class="alert alert-success py-2 mb-3">{{ batch_msg }}</div>{% endif %}
 
 {# ===== 统计条：总数 / 启用中 / 已停用（来自当前列表全量，与筛选条件无关） ===== #}
 <div class="row g-3 mb-3">
@@ -81,6 +82,11 @@
             <option value="1" {% if filter and filter.enabled == "1" %}selected{% endif %}>启用</option>
             <option value="0" {% if filter and filter.enabled == "0" %}selected{% endif %}>停用</option>
         </select>
+    </div>
+    <div class="col-12 col-md-auto">
+        <label class="form-label small mb-0" for="case-prefix">路径前缀</label>
+        <input type="text" class="form-control form-control-sm" id="case-prefix" name="path_prefix"
+               value="{{ filter.path_prefix if filter else '' }}" placeholder="如 /api/contents" style="width: 10rem;">
     </div>
     <div class="col-auto d-flex gap-2">
         <button class="btn btn-primary btn-sm" type="submit">筛选</button>
@@ -146,31 +152,61 @@
 </details>
 
 {% if cases %}
+<div class="admin-panel" data-admin-scope>
+<form id="case-batch-form" method="post" action="/testcases/batch-execute"
+      data-verb="执行" data-unit="条" data-entity="用例" data-confirm-tail="将生成一个回归批次，执行期间不可中断。">
+    <input type="hidden" name="q" value="{{ filter.q if filter else '' }}">
+    <input type="hidden" name="method" value="{{ filter.method if filter else '' }}">
+    <input type="hidden" name="enabled" value="{{ filter.enabled if filter else '' }}">
+    <input type="hidden" name="path_prefix" value="{{ filter.path_prefix if filter else '' }}">
+</form>
+<div class="case-batchbar d-flex flex-wrap align-items-center gap-2 mb-2">
+    <label class="admin-select-all-inline small text-muted me-2">
+        <input class="form-check-input me-1" type="checkbox" data-select-all aria-label="全选当前列表">
+        全选
+    </label>
+    <span class="small text-muted">已选 <b data-sel-count>0</b> 条</span>
+    <button class="btn btn-sm btn-success" type="submit" form="case-batch-form"
+            data-bulk-submit data-bulk-label="执行选中" data-bulk-verb="执行"
+            data-bulk-tail="将生成一个回归批次，执行期间不可中断。">执行选中</button>
+    <button class="btn btn-sm btn-outline-primary" type="submit" form="case-batch-form"
+            formaction="/testcases/batch-toggle" name="enabled_action" value="enable"
+            data-bulk-submit data-bulk-label="批量启用" data-bulk-verb="启用"
+            data-bulk-tail="可在列表中随时再停用。">批量启用</button>
+    <button class="btn btn-sm btn-outline-secondary" type="submit" form="case-batch-form"
+            formaction="/testcases/batch-toggle" name="enabled_action" value="disable"
+            data-bulk-submit data-bulk-label="批量停用" data-bulk-verb="停用"
+            data-bulk-tail="停用后将不再参与回归批次。">批量停用</button>
+    <span class="small text-muted ms-auto d-none d-lg-inline">批量执行只跑勾选中「启用中」的用例，结果记为一个回归批次</span>
+</div>
 <div class="table-responsive table-card">
-<table class="table table-hover align-middle">
+<table class="table table-hover align-middle testcase-table mb-0">
     <thead>
-    <tr><th>ID</th><th>名称</th><th>方法</th><th>路径</th><th>预期状态码</th><th>状态</th><th>创建时间</th><th>确认</th><th>操作</th></tr>
+    <tr><th class="cell-check"></th><th>ID</th><th>名称</th><th>方法</th><th style="min-width: 11rem;">路径</th><th>预期状态码</th><th>状态</th><th>创建时间</th><th>确认</th><th class="text-end">操作</th></tr>
     </thead>
     <tbody>
     {% for c in cases %}
     <tr>
-        <td>{{ c.id }}</td>
-        <td>{{ c.name }}</td>
-        <td><span class="badge bg-info text-dark">{{ c.method }}</span></td>
-        <td><code>{{ c.path }}</code></td>
-        <td>{{ c.expected_status }}
+        <td class="cell-check">
+            <input class="form-check-input" type="checkbox" data-row-check
+                   name="ids" value="{{ c.id }}" form="case-batch-form" aria-label="选择用例 {{ c.id }}">
+        </td>
+        <td class="text-muted small">{{ c.id }}</td>
+        <td class="fw-medium">{{ c.name }}</td>
+        <td class="text-nowrap"><span class="badge text-bg-info">{{ c.method }}</span></td>
+        <td><code class="testcase-path">{{ c.path }}</code></td>
+        <td class="text-nowrap">{{ c.expected_status }}
             {% if c.assert_op %}<div class="small text-muted mt-1">断言 {% if c.assert_field %}<code>{{ c.assert_field }}</code> {% endif %}{{ assert_ops.get(c.assert_op, c.assert_op) }}{% if c.assert_value %} {{ c.assert_value }}{% endif %}</div>{% endif %}
         </td>
-        <td>{% if c.enabled %}<span class="badge bg-success">启用</span>{% else %}<span class="badge bg-secondary">停用</span>{% endif %}</td>
-        <td class="text-muted small">{{ c.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
-        <td class="text-muted small">
+        <td class="text-nowrap">{% if c.enabled %}<span class="badge text-bg-success">启用</span>{% else %}<span class="badge text-bg-secondary">停用</span>{% endif %}</td>
+        <td class="text-muted small text-nowrap">{{ c.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
+        <td class="text-muted small text-nowrap">
             {% if c.confirmed_at %}{{ c.confirmed_at.strftime('%Y-%m-%d %H:%M') }}
                 {%- if c.confirmed_by %} · #{{ c.confirmed_by }}{% else %} · 系统{% endif %}
             {% else %}—{% endif %}
         </td>
-        <td>
-            {# 操作列：主操作实心、次要描边、危险图标化（title/aria-label 兜底文案，触控 ≥32px） #}
-            <div class="table-ops">
+        <td class="text-end text-nowrap">
+            <div class="table-ops justify-content-end flex-nowrap">
                 <form method="post" action="/testcases/{{ c.id }}/execute" class="d-inline">
                     <button class="btn btn-sm btn-success" type="submit">执行</button>
                 </form>
@@ -189,10 +225,11 @@
     </tbody>
 </table>
 </div>
+</div>
 {% else %}
 <div class="detail-empty">
     {% if filtering %}
-    没有符合筛选条件的用例。试试更换关键词，或<a href="/testcases">重置筛选</a>查看全部。
+    没有符合筛选条件的用例。试试更换关键词或路径前缀，或<a href="/testcases">重置筛选</a>查看全部。
     {% else %}
     暂无用例。可在上方表单中新建。
     {% endif %}

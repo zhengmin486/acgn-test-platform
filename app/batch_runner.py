@@ -55,10 +55,11 @@ def _reclaim_stale(db: Session, batch: ExecutionBatch) -> None:
         logger.warning("回收残留 running 批次 #%s", batch.id)
 
 
-def start_batch_async(db: Session) -> ExecutionBatch:
+def start_batch_async(db: Session, case_ids: list[int] | None = None) -> ExecutionBatch:
     """创建 running 批次并投递后台执行，立即返回批次对象。
 
     抢不到进程内锁或库里已有 running 批次时抛 ``BatchAlreadyRunning``。
+    ``case_ids`` 传入时只跑该子集（勾选执行），None 为全部启用用例。
     """
     if not _lock.acquire(blocking=False):
         raise BatchAlreadyRunning("已有批次正在执行，请等待完成后再试")
@@ -79,7 +80,7 @@ def start_batch_async(db: Session) -> ExecutionBatch:
         factory = sessionmaker(bind=bind, autoflush=False, expire_on_commit=False)
 
         try:
-            _executor.submit(_worker, batch.id, factory)
+            _executor.submit(_worker, batch.id, factory, list(case_ids) if case_ids is not None else None)
         except Exception:
             batch.status = "failed"
             batch.error = "后台执行调度失败"
@@ -121,7 +122,7 @@ def _alert_summary(db: Session, batch: ExecutionBatch) -> dict:
     }
 
 
-def _worker(batch_id: int, factory: sessionmaker) -> None:
+def _worker(batch_id: int, factory: sessionmaker, case_ids: list[int] | None = None) -> None:
     """后台线程入口：执行批次、收尾状态机、按需告警，最后释放锁。"""
     db: Session = factory()
     try:
@@ -130,7 +131,7 @@ def _worker(batch_id: int, factory: sessionmaker) -> None:
             logger.error("异步批次 #%s 不存在，跳过执行", batch_id)
             return
         try:
-            runner.run_batch(db, batch=batch)
+            runner.run_batch(db, batch=batch, case_ids=case_ids)
         except Exception as exc:  # 批次级兜底，必须收尾状态机
             logger.exception("异步批次 #%s 执行异常", batch_id)
             db.rollback()

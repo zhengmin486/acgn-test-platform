@@ -11,7 +11,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Form, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from app import crud, ugc
+from app import crud, messaging, ugc
 from app.page_common import DbSession, templates
 
 router = APIRouter(tags=["pages"])
@@ -111,7 +111,9 @@ def ugc_admin_page(
                 "content": "作品讨论",
                 "article": "资讯评论",
                 "review": "评价回复",
+                "private_message": "私信",
             },
+            "message_status_labels": messaging.PM_STATUS_LABELS,
             "done": request.query_params.get("done", ""),
             "err": request.query_params.get("err", ""),
         },

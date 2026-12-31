@@ -17,7 +17,7 @@ from datetime import datetime
 from fastapi import APIRouter, Form, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from app import crud, sync_tasks
+from app import crud, sync_tasks, ugc
 from app.models import batch_pass_rate
 from app.admin_common import (
     actor_id as _actor_id,
@@ -146,23 +146,53 @@ def _quality_summary(batch, now: datetime | None = None):
 
 @router.get("/manage", response_class=HTMLResponse)
 def data_overview(request: Request, db: DbSession):
-    """数据管理总览：三类数据的当前规模与各自入口 + 最近一次回归批次的质检条。"""
+    """内容管理总览：运营待办队列 + 数据规模 + 同步/回归状态。"""
     batches = crud.list_batches(db)
+    _, latest_runs = crud.list_sync_task_runs(db, limit=1)
     return templates.TemplateResponse(
         request=request,
         name="admin_data.html",
         context={
             "content_total": crud.count_contents(db),
-            "article_total": crud.count_articles(db),
+            "article_total": crud.count_articles(db, published_only=False),
             "schedule_total": crud.count_schedules(db),
             "season_total": crud.count_schedule_seasons(db),
             "category_total": crud.count_schedule_categories(db),
             "quality": _quality_summary(batches[0] if batches else None),
+            "pending_submissions": crud.count_content_submissions(db, status="pending"),
+            "unverified_count": len(crud.list_unverified_users(db)),
+            "ugc_badges": ugc.count_ugc_admin_badges(db),
+            "last_sync": latest_runs[0] if latest_runs else None,
+            "task_labels": sync_tasks.task_labels(),
+            "sync_status_labels": sync_tasks.STATUS_LABELS,
+            "sync_status_badges": sync_tasks.STATUS_BADGES,
         },
     )
 
 
 # ---------- 作品数据 ----------
+
+# 作品列表运营筛选项：值与 crud.search_contents_page 的 ops_filter 一致。
+CONTENT_OPS_FILTERS = {
+    "": "全部运营状态",
+    "no_cover": "缺封面",
+    "no_bangumi": "未绑定 Bangumi",
+    "no_rating": "无评分人数",
+}
+
+# 作品列表显式排序项：默认（""）保持原搜索默认序（有关键词按相关度，无关键词按 ID）。
+CONTENT_SORT_OPTIONS = {
+    "": "默认排序",
+    "newest": "最近收录优先",
+    "oldest": "最早收录优先",
+    "rating_desc": "评分从高到低",
+}
+
+
+def _clean_choice(value: str, choices: dict) -> str:
+    """白名单枚举参数：非法值忽略回默认（空串）。"""
+    value = (value or "").strip()
+    return value if value in choices and value else ""
 
 
 @router.get("/manage/contents", response_class=HTMLResponse)
@@ -171,27 +201,47 @@ def contents_page(
     db: DbSession,
     q: str = Query(default=""),
     content_type: str = Query(default="", alias="type"),
+    ops: str = Query(default=""),
+    sort: str = Query(default=""),
     page: int = Query(default=1, ge=1),
     deleted: int | None = Query(default=None),
+    saved: int = Query(default=0),
 ):
-    """作品数据：分页列表 + 关键词/类型筛选；删除结果由 deleted 参数回显。"""
+    """作品数据：分页列表 + 关键词/类型/运营筛选与排序；删除结果由 deleted 参数回显。"""
     keyword = q.strip()
     ctype = _clean_content_type(content_type)
+    ops_key = _clean_choice(ops, CONTENT_OPS_FILTERS)
+    sort_key = _clean_choice(sort, CONTENT_SORT_OPTIONS)
     total, contents = crud.search_contents_page(
-        db, keyword=keyword, content_type=ctype, page=page, page_size=PAGE_SIZE
+        db, keyword=keyword, content_type=ctype, page=page,
+        page_size=PAGE_SIZE, ops_filter=ops_key, admin_sort=sort_key,
     )
+    # 筛选后页码超出末页时收回末页，避免停在空白页让用户以为「没有数据」。
+    total_pages = _pages(total)
+    if page > total_pages:
+        page = total_pages
+        total, contents = crud.search_contents_page(
+            db, keyword=keyword, content_type=ctype, page=page,
+            page_size=PAGE_SIZE, ops_filter=ops_key, admin_sort=sort_key,
+        )
     return templates.TemplateResponse(
         request=request,
         name="admin_contents.html",
         context={
             "contents": contents,
+            "tag_map": crud.list_content_tags_map(db, [c.id for c in contents]),
             "total": total,
             "page": page,
-            "total_pages": _pages(total),
+            "total_pages": total_pages,
             "q": q,
             "content_type": ctype or "",
+            "ops_filter": ops_key,
+            "ops_filters": CONTENT_OPS_FILTERS,
+            "sort": sort_key,
+            "sort_options": CONTENT_SORT_OPTIONS,
             "type_labels": CONTENT_TYPE_LABELS,
             "deleted": deleted,
+            "saved": saved,
         },
     )
 
@@ -211,10 +261,128 @@ async def delete_contents_page(request: Request, db: DbSession):
             "/manage/contents",
             q=_form_text(form, "q"),
             type=_form_text(form, "type"),
+            ops=_form_text(form, "ops"),
+            sort=_form_text(form, "sort"),
             page=_page_param(_form_text(form, "page")),
             deleted=deleted,
         ),
         status_code=303,
+    )
+
+
+# ---------- 作品后台直改（staff 免审直接生效，区别于前台提案） ----------
+
+
+def _content_edit_values(content, tags_str: str) -> dict:
+    """把作品对象转成编辑表单回显值（客观字段与标签转成表单字符串）。"""
+    return {
+        "title": content.title,
+        "content_type": content.type,
+        "summary": content.summary,
+        "year": "" if content.year is None else str(content.year),
+        "media": content.media or "",
+        "episodes": "" if content.episodes is None else str(content.episodes),
+        "source_material": content.source_material or "",
+        "tags": tags_str,
+        "reason": "",
+    }
+
+
+def _render_content_edit(
+    request: Request,
+    db,
+    content,
+    *,
+    values: dict | None = None,
+    error: str = "",
+    status_code: int = 200,
+    saved: int = 0,
+    cover: str = "",
+    cover_why: str = "",
+):
+    if values is None:
+        values = _content_edit_values(
+            content, ", ".join(crud.list_content_tags(db, content.id))
+        )
+    return templates.TemplateResponse(
+        request=request,
+        name="admin_content_edit.html",
+        context={
+            "content": content,
+            "values": values,
+            "error": error,
+            "saved": saved,
+            "cover": cover,
+            "cover_why": cover_why,
+            "type_labels": CONTENT_TYPE_LABELS,
+            "media_choices": crud.SUBMISSION_MEDIA_CHOICES,
+            "source_material_choices": crud.SUBMISSION_SOURCE_MATERIAL_CHOICES,
+        },
+        status_code=status_code,
+    )
+
+
+@router.get("/manage/contents/{content_id}/edit", response_class=HTMLResponse)
+def content_edit_page(
+    request: Request,
+    db: DbSession,
+    content_id: int,
+    saved: int = Query(default=0),
+    cover: str = Query(default=""),
+    why: str = Query(default=""),
+):
+    """作品后台直改表单：预填当前值，保存即生效；支持本页直接补/换封面。"""
+    content = crud.get_content(db, content_id)
+    if content is None:
+        return render_missing(request, "作品数据", content_id)
+    return _render_content_edit(
+        request, db, content, saved=saved, cover=cover, cover_why=why
+    )
+
+
+@router.post("/manage/contents/{content_id}/edit")
+async def save_content_edit_page(request: Request, db: DbSession, content_id: int):
+    """保存后台直改：写入作品并记 manual_fields，落一条已通过的备查记录后 PRG。"""
+    content = crud.get_content(db, content_id)
+    if content is None:
+        return render_missing(request, "作品数据", content_id)
+    form = await request.form()
+    tags_raw = str(form.get("tags", "") or "").replace("，", ",").replace("、", ",")
+    tags_list = [part.strip() for part in tags_raw.split(",") if part.strip()]
+    values = {
+        "title": str(form.get("title", "") or ""),
+        "content_type": str(form.get("type", "") or ""),
+        "summary": str(form.get("summary", "") or ""),
+        "year": str(form.get("year", "") or ""),
+        "media": str(form.get("media", "") or ""),
+        "episodes": str(form.get("episodes", "") or ""),
+        "source_material": str(form.get("source_material", "") or ""),
+        "tags": ", ".join(tags_list),
+    }
+    reason = str(form.get("reason", "") or "")
+    row, error = crud.admin_update_content_direct(
+        db,
+        content,
+        title=values["title"],
+        content_type=values["content_type"],
+        summary=values["summary"],
+        year=values["year"],
+        media=values["media"],
+        episodes=values["episodes"],
+        source_material=values["source_material"],
+        tags=tags_list,
+        actor_id=_actor_id(request) or 0,
+        reason=reason,
+    )
+    if error:
+        values["reason"] = reason
+        return _render_content_edit(
+            request, db, content, values=values, error=error, status_code=400
+        )
+    if str(form.get("next_action", "")) == "list":
+        return RedirectResponse(_url("/manage/contents", saved=1), status_code=303)
+    return RedirectResponse(
+        f"/manage/contents/{content.id}/edit?saved=1", status_code=303
     )
 
 

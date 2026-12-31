@@ -5,13 +5,14 @@
 角色管理仅站长可用：路由级 require_owner_page 叠加在 main.py 的 require_admin_page 之上。
 """
 
+import re
 from datetime import datetime, timedelta
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Form, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from app import crud, mailer
+from app import crud, mailer, messaging
 from app.admin_common import (
     actor_id as _actor_id,
     collect_ids as _collect_ids,
@@ -25,7 +26,7 @@ from app.page_common import DbSession, templates
 router = APIRouter(tags=["site-admin"])
 
 
-# ---------- 站点设置总览（三个子页的集合入口） ----------
+# ---------- 站点设置总览（各子页的统一集合入口） ----------
 
 
 @router.get("/admin", response_class=HTMLResponse)
@@ -268,6 +269,72 @@ def revoke_invite_page(request: Request, db: DbSession, invite_id: int):
     )
 
 
+# ---------- 系统通知 / 公告（管理员可发定向或全体通知） ----------
+
+
+@router.get("/admin/notifications", response_class=HTMLResponse)
+def admin_notifications_page(
+    request: Request,
+    db: DbSession,
+    sent: str = Query(default=""),
+    missing: str = Query(default=""),
+    error: str = Query(default=""),
+):
+    return templates.TemplateResponse(
+        request=request,
+        name="admin_notifications.html",
+        context={
+            "sent": sent,
+            "missing": missing,
+            "error": error,
+            "recent_items": messaging.list_recent_system_notifications(db, limit=50),
+            "max_title": messaging.MAX_NOTIFICATION_TITLE,
+            "max_body": messaging.MAX_NOTIFICATION_BODY,
+            "prefill_usernames": request.query_params.get("usernames", ""),
+        },
+    )
+
+
+@router.post("/admin/notifications")
+def admin_send_notification(
+    request: Request,
+    db: DbSession,
+    title: str = Form(default=""),
+    body: str = Form(default=""),
+    link_url: str = Form(default=""),
+    usernames: str = Form(default=""),
+    all_users: str = Form(default=""),
+):
+    current_user = getattr(request.state, "current_user", None)
+    admin = crud.get_user(db, current_user.id) if current_user else None
+    if admin is None:
+        return RedirectResponse(_url("/admin/notifications", error="管理员账号不存在"), status_code=303)
+    names = _split_usernames(usernames)
+    count, missing, errors = messaging.send_system_notification(
+        db,
+        admin,
+        title=title,
+        body=body,
+        link_url=link_url,
+        usernames=names,
+        all_users=(all_users or "").strip().lower() in ("1", "true", "on", "yes"),
+    )
+    if errors:
+        return RedirectResponse(_url("/admin/notifications", error="；".join(errors)), status_code=303)
+    return RedirectResponse(
+        _url(
+            "/admin/notifications",
+            sent=str(count),
+            missing="、".join(missing[:20]) if missing else "",
+        ),
+        status_code=303,
+    )
+
+
+def _split_usernames(raw: str) -> list[str]:
+    return [part for part in re.split(r"[\s,，;；、]+", raw or "") if part]
+
+
 # ---------- 角色管理（仅站长） ----------
 
 
@@ -279,17 +346,32 @@ def revoke_invite_page(request: Request, db: DbSession, invite_id: int):
 def roles_page(
     request: Request,
     db: DbSession,
+    q: str = Query(default=""),
+    role: str = Query(default=""),
     changed: str = Query(default=""),
     to: str = Query(default=""),
     error: str = Query(default=""),
 ):
-    """角色管理（仅站长）：列出全部账号并调整其角色。"""
+    """角色管理（仅站长）：列出全部账号并调整其角色；支持按用户名/邮箱与角色筛选。"""
     current_user = getattr(request.state, "current_user", None)
+    keyword = q.strip().lower()
+    role_filter = role if role in crud.ROLE_LABELS else ""
+    users = list(crud.list_users(db))
+    if keyword:
+        users = [
+            u for u in users
+            if keyword in (u.username or "").lower()
+            or keyword in (u.email or "").lower()
+        ]
+    if role_filter:
+        users = [u for u in users if u.role == role_filter]
     return templates.TemplateResponse(
         request=request,
         name="admin_roles.html",
         context={
-            "users": crud.list_users(db),
+            "users": users,
+            "q": q,
+            "role_filter": role_filter,
             "role_labels": crud.ROLE_LABELS,
             "assignable_roles": (crud.ROLE_USER, crud.ROLE_ADMIN, crud.ROLE_OWNER),
             "current_user_id": current_user.id if current_user else 0,

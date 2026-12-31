@@ -115,6 +115,7 @@
         var modalEl = document.getElementById("app-confirm-modal");
         var modal = (modalEl && window.bootstrap) ? new bootstrap.Modal(modalEl) : null;
         var pendingForm = null;
+        var pendingSubmitter = null;
         var submitting = false;
 
         function lockButtons(form, submitter) {
@@ -145,10 +146,15 @@
                 /* 首次提交：拦截，弹确认框；确认后带 data-confirmed 重新提交 */
                 event.preventDefault();
                 if (!modal) {
-                    if (window.confirm(message)) { form.removeAttribute("data-confirm"); form.requestSubmit ? form.requestSubmit() : form.submit(); }
+                    if (window.confirm(message)) {
+                        form.removeAttribute("data-confirm");
+                        if (typeof form.requestSubmit === "function") form.requestSubmit(event.submitter || undefined);
+                        else form.submit();
+                    }
                     return;
                 }
                 pendingForm = form;
+                pendingSubmitter = event.submitter || null;
                 document.getElementById("app-confirm-title").textContent =
                     form.getAttribute("data-confirm-title") || "确认操作";
                 document.getElementById("app-confirm-body").textContent = message;
@@ -175,17 +181,30 @@
                 pendingForm.setAttribute("data-confirmed", "1");
                 modal.hide();
                 if (typeof pendingForm.requestSubmit === "function") {
-                    pendingForm.requestSubmit();
+                    /* 传入 submitter：保留点击按钮的 name/value（区分批量动作）与 formaction 覆盖 */
+                    pendingForm.requestSubmit(pendingSubmitter || undefined);
                 } else {
+                    if (pendingSubmitter && pendingSubmitter.getAttribute("formaction")) {
+                        pendingForm.setAttribute("action", pendingSubmitter.getAttribute("formaction"));
+                    }
+                    if (pendingSubmitter && pendingSubmitter.name) {
+                        var hidden = document.createElement("input");
+                        hidden.type = "hidden";
+                        hidden.name = pendingSubmitter.name;
+                        hidden.value = pendingSubmitter.value;
+                        pendingForm.appendChild(hidden);
+                    }
                     pendingForm.submit();
                 }
                 submitting = false;
                 pendingForm = null;
+                pendingSubmitter = null;
             });
             modalEl.addEventListener("hidden.bs.modal", function () {
                 submitting = false;
                 okBtn.disabled = false;
                 pendingForm = null;
+                pendingSubmitter = null;
             });
         }
     })();

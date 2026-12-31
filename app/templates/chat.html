@@ -1,0 +1,233 @@
+{% extends "base_content.html" %}
+{% block title %}与 {{ peer_username }} 的私信{% endblock %}
+
+{% block content %}
+<div class="msg-chat-wrap mx-auto" style="max-width: 860px;">
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+        <div class="d-flex align-items-center gap-3">
+            <a class="btn btn-outline-secondary btn-sm" href="/messages?tab=direct" data-back-nav>&larr; 返回私信</a>
+            <div>
+                <h1 class="h5 mb-0">
+                    {% if peer %}
+                    <a class="text-body text-decoration-none" href="{{ peer_profile_url }}">{{ peer.username }}</a>
+                    {% else %}
+                    {{ peer_username }}
+                    {% endif %}
+                </h1>
+                <span class="small text-muted">只有会话双方能看到这里的私信内容</span>
+            </div>
+        </div>
+        <div class="d-flex flex-wrap gap-2">
+            {% if peer %}
+            {% if i_blocked %}
+            <form method="post" action="/messages/blocks/unblock">
+                <input type="hidden" name="username" value="{{ peer.username }}">
+                <input type="hidden" name="next" value="{{ request.url.path }}">
+                <button class="btn btn-outline-secondary btn-sm" type="submit">解除拉黑</button>
+            </form>
+            {% else %}
+            <form method="post" action="/messages/blocks/block" data-confirm="拉黑后你们将不能互发私信，确定拉黑 {{ peer.username }} 吗？" data-confirm-title="拉黑用户">
+                <input type="hidden" name="username" value="{{ peer.username }}">
+                <input type="hidden" name="next" value="{{ request.url.path }}">
+                <button class="btn btn-outline-danger btn-sm" type="submit">拉黑</button>
+            </form>
+            {% endif %}
+            {% endif %}
+            {% if conv and conv.last_message_id %}
+            <form method="post" action="/messages/c/{{ conv.id }}/clear"
+                  data-confirm="只清空你自己列表里的历史消息，不会删除对方记录。确定清空吗？" data-confirm-title="清空会话记录">
+                <button class="btn btn-outline-secondary btn-sm" type="submit">清空我的记录</button>
+            </form>
+            {% endif %}
+        </div>
+    </div>
+
+    {% if msg_ok %}<div class="alert alert-success py-2">{{ msg_ok }}</div>{% endif %}
+    {% if msg_err %}<div class="alert alert-danger py-2">{{ msg_err }}</div>{% endif %}
+    {% if report_ok %}<div class="alert alert-success py-2">举报已提交，管理员可在后台核实上下文。</div>{% endif %}
+    {% if report_err %}<div class="alert alert-danger py-2">{{ report_err }}</div>{% endif %}
+
+    {% if i_blocked %}
+    <div class="alert alert-warning py-2 small">你已拉黑该用户。解除拉黑后才能继续互发私信。</div>
+    {% endif %}
+
+    <div class="card app-card">
+        {% if total_pages > 1 %}
+        <div class="card-header bg-white py-2 d-flex justify-content-between align-items-center small text-muted">
+            <span>共 {{ total }} 条消息 · 第 {{ page }}/{{ total_pages }} 页</span>
+            <span class="d-flex gap-3">
+                {% if page > 1 %}<a href="/messages/c/{{ conv.id }}?page={{ page - 1 }}">上一页（更早）</a>{% endif %}
+                {% if page < total_pages %}
+                    {% if conv and page == total_pages - 1 %}
+                    <a href="/messages/c/{{ conv.id }}">回到最新</a>
+                    {% else %}
+                    <a href="/messages/c/{{ conv.id }}?page={{ page + 1 }}">下一页</a>
+                    {% endif %}
+                {% endif %}
+            </span>
+        </div>
+        {% endif %}
+
+        <div class="card-body msg-stream" id="msg-stream"
+             data-conv-id="{{ conv.id if conv else '' }}"
+             data-last-id="{{ last_id }}"
+             data-sync-enabled="{{ '1' if (is_latest_page and conv and conv.last_message_id) else '0' }}">
+            {% if messages %}
+            {% for m in messages %}
+            <div class="msg-bubble-row{% if m.is_mine %} msg-bubble-row--mine{% endif %}" id="msg-{{ m.id }}">
+                <div class="msg-bubble{% if not m.is_plain %} msg-bubble--muted{% endif %}">
+                    <div class="small text-muted mb-1 d-flex justify-content-between gap-3">
+                        <span>{{ m.username }}</span>
+                        <span>{{ m.created_at.strftime('%m-%d %H:%M') }}</span>
+                    </div>
+                    <div class="msg-bubble-body">{{ m.body_display }}</div>
+                </div>
+                {% if m.can_withdraw or m.can_report %}
+                <div class="msg-bubble-actions small mt-1">
+                    {% if m.can_withdraw %}
+                    <form method="post" action="/messages/messages/{{ m.id }}/withdraw" class="d-inline">
+                        <button class="btn btn-link btn-sm p-0 text-muted" type="submit">撤回</button>
+                    </form>
+                    {% endif %}
+                    {% if m.can_report %}
+                    <details class="msg-report-details d-inline-block ms-2">
+                        <summary class="text-muted">举报</summary>
+                        <form method="post" action="/ugc/report" class="card p-2 mt-1 shadow-sm msg-report-pop">
+                            <input type="hidden" name="target_type" value="private_message">
+                            <input type="hidden" name="target_id" value="{{ m.id }}">
+                            <input type="hidden" name="next" value="{{ request.url.path }}">
+                            <label class="visually-hidden" for="rep-reason-{{ m.id }}">举报理由</label>
+                            <select class="form-select form-select-sm mb-2" id="rep-reason-{{ m.id }}" name="reason">
+                                {% for key, label in report_presets.items() %}
+                                <option value="{{ key }}">{{ label }}</option>
+                                {% endfor %}
+                            </select>
+                            <button class="btn btn-danger btn-sm" type="submit">提交举报</button>
+                        </form>
+                    </details>
+                    {% endif %}
+                </div>
+                {% endif %}
+            </div>
+            {% endfor %}
+            {% else %}
+            <div class="detail-empty py-5" id="msg-empty-state">
+                还没有消息。主动打声招呼吧（陌生人首信在对方回复前只能发 1 条）。
+            </div>
+            {% endif %}
+        </div>
+
+        <div class="card-footer bg-white p-3">
+            {% if can_send %}
+            <form method="post" action="/messages/send" id="msg-composer-form">
+                <input type="hidden" name="recipient_username" value="{{ peer_username }}">
+                <input type="hidden" name="client_request_id" value="{{ client_request_id }}" id="msg-client-req">
+                <label class="visually-hidden" for="msg-body-input">私信内容</label>
+                <textarea class="form-control mb-2" id="msg-body-input" name="body" rows="3"
+                          maxlength="2000" required
+                          placeholder="写下想对 {{ peer_username }} 说的话…（Enter 发送，Shift+Enter 换行）"></textarea>
+                <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
+                    <span class="small text-muted">请勿发送外链诈骗、广告或违规内容；支持举报与拉黑。系统每分钟限发 20 条。</span>
+                    <button class="btn btn-primary btn-sm" type="submit">发送私信</button>
+                </div>
+            </form>
+            {% else %}
+            <div class="text-muted small py-2 mb-0">{{ cannot_reason or "当前无法向对方发送私信。" }}</div>
+            {% endif %}
+        </div>
+    </div>
+</div>
+
+<script>
+(function () {
+    "use strict";
+    var stream = document.getElementById("msg-stream");
+    if (!stream) return;
+
+    /* Enter 发送（Shift+Enter 换行）：仅拦截 textarea 原生提交快捷键，无 JS 照常点按钮发送。 */
+    var textarea = document.getElementById("msg-body-input");
+    if (textarea) {
+        textarea.addEventListener("keydown", function (event) {
+            if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+                event.preventDefault();
+                if (textarea.value.trim()) {
+                    textarea.form.requestSubmit ? textarea.form.requestSubmit() : textarea.form.submit();
+                }
+            }
+        });
+    }
+
+    var convId = stream.getAttribute("data-conv-id");
+    var enabled = stream.getAttribute("data-sync-enabled") === "1";
+    if (!convId || !enabled) return;
+
+    var lastId = parseInt(stream.getAttribute("data-last-id") || "0", 10) || 0;
+    stream.scrollTop = stream.scrollHeight;
+
+    function updateMessageState(m) {
+        var rowEl = document.getElementById("msg-" + m.id);
+        if (!rowEl) return;
+        var bodyEl = rowEl.querySelector(".msg-bubble-body");
+        var bubbleEl = rowEl.querySelector(".msg-bubble");
+        if (bodyEl && bodyEl.textContent !== m.body_display) bodyEl.textContent = m.body_display;
+        if (bubbleEl) bubbleEl.classList.toggle("msg-bubble--muted", !m.is_plain);
+    }
+
+    function appendMessage(m) {
+        if (document.getElementById("msg-" + m.id)) return;
+        var empty = document.getElementById("msg-empty-state");
+        if (empty) empty.remove();
+
+        var row = document.createElement("div");
+        row.className = "msg-bubble-row" + (m.is_mine ? " msg-bubble-row--mine" : "");
+        row.id = "msg-" + m.id;
+
+        var bubble = document.createElement("div");
+        bubble.className = "msg-bubble" + (m.is_plain ? "" : " msg-bubble--muted");
+
+        var meta = document.createElement("div");
+        meta.className = "small text-muted mb-1 d-flex justify-content-between gap-3";
+        var who = document.createElement("span");
+        who.textContent = m.username;
+        var when = document.createElement("span");
+        when.textContent = m.created_at.slice(5);
+        meta.appendChild(who);
+        meta.appendChild(when);
+
+        var body = document.createElement("div");
+        body.className = "msg-bubble-body";
+        body.textContent = m.body_display;  /* 纯 textContent，杜绝私信正文带 HTML/XSS */
+
+        bubble.appendChild(meta);
+        bubble.appendChild(body);
+        row.appendChild(bubble);
+        stream.appendChild(row);
+    }
+
+    function poll() {
+        if (document.visibilityState !== "visible") return;
+        fetch("/api/messages/conversations/" + encodeURIComponent(convId) + "/sync?after_id=" + lastId, {
+            credentials: "same-origin",
+            headers: { "Accept": "application/json" }
+        }).then(function (resp) {
+            if (!resp.ok) return null;
+            return resp.json();
+        }).then(function (data) {
+            if (!data || !data.ok) return;
+            var nearBottom = (stream.scrollHeight - stream.scrollTop - stream.clientHeight) < 120;
+            (data.recent || []).forEach(updateMessageState);
+            data.messages.forEach(appendMessage);
+            if (data.last_id > lastId) lastId = data.last_id;
+            if (data.messages.length && nearBottom) {
+                stream.scrollTo({ top: stream.scrollHeight, behavior: "smooth" });
+            }
+            if (window.OtakuUnread) window.OtakuUnread.apply(data.unread);
+        }).catch(function () {
+            /* 网络抖动静默忽略，下一轮 20s 后再试 */
+        });
+    }
+
+    setInterval(poll, 20000);
+})();
+</script>
+{% endblock %}

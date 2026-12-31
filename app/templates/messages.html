@@ -1,0 +1,126 @@
+{% extends "base_content.html" %}
+{% from "_pager.html" import pager %}
+{% block title %}{{ '消息通知' if tab == 'notifications' else '我的私信' }}{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-end gap-2 mb-3">
+    <div>
+        <h1 class="h3 mb-1 section-heading">消息中心</h1>
+        <p class="text-muted small mb-0">互动回复、点赞、审核与投稿结果、系统通知和用户私信都收在这里。</p>
+    </div>
+    {% if tab == 'notifications' and unread.notifications %}
+    <form method="post" action="/messages/notifications/read-all" class="mb-0">
+        <input type="hidden" name="filter" value="{{ notification_filter }}">
+        <button class="btn btn-outline-primary btn-sm" type="submit">全部标为已读</button>
+    </form>
+    {% endif %}
+</div>
+
+{% set active_tab = tab %}
+{% include "_messages_nav.html" %}
+
+{% if msg_ok %}<div class="alert alert-success py-2">{{ msg_ok }}</div>{% endif %}
+{% if msg_err %}<div class="alert alert-danger py-2">{{ msg_err }}</div>{% endif %}
+{% if report_ok %}<div class="alert alert-success py-2">举报已提交，管理员会尽快核实。</div>{% endif %}
+{% if report_err %}<div class="alert alert-danger py-2">{{ report_err }}</div>{% endif %}
+
+{% if tab == 'notifications' %}
+<ul class="nav nav-pills msg-filter-pills mb-3">
+    {% for key, label in filter_labels.items() %}
+    <li class="nav-item">
+        <a class="nav-link{% if notification_filter == key %} active{% endif %}"
+           href="/messages?tab=notifications&filter={{ key }}">{{ label }}{% if key == 'unread' and unread.notifications %}（{{ unread.notifications }}）{% endif %}</a>
+    </li>
+    {% endfor %}
+</ul>
+
+{% if items %}
+<p class="text-muted small mb-2">共 {{ total }} 条 · 第 {{ page }}/{{ total_pages }} 页</p>
+<div class="msg-list d-flex flex-column gap-2">
+    {% for row in items %}
+    {% set n = row.notification %}
+    <div class="card app-card msg-item{% if not n.is_read %} msg-item--unread{% endif %}">
+        <div class="card-body p-3 d-flex align-items-start gap-3">
+            <div class="msg-item-avatar flex-shrink-0">
+                {% if row.actor and row.actor.avatar_url %}
+                <img src="{{ row.actor.avatar_url }}" alt="" width="40" height="40" class="rounded-circle" loading="lazy">
+                {% elif row.actor %}
+                <span class="msg-avatar-fallback">{{ row.actor.username[:1] | upper }}</span>
+                {% else %}
+                <span class="msg-avatar-fallback msg-avatar-system">站</span>
+                {% endif %}
+            </div>
+            <div class="flex-grow-1 min-width-0">
+                <div class="d-flex flex-wrap align-items-center gap-2 mb-1">
+                    {% if n.kind == 'comment_reply' %}<span class="badge text-bg-light border">回复</span>
+                    {% elif n.kind == 'vote' %}<span class="badge text-bg-light border">点赞</span>
+                    {% elif n.kind == 'private_message' %}<span class="badge text-bg-primary">私信</span>
+                    {% elif n.kind == 'system' %}<span class="badge text-bg-danger">系统通知</span>
+                    {% else %}<span class="badge text-bg-light border">提醒</span>{% endif %}
+                    <span class="small text-muted">{{ n.created_at.strftime('%Y-%m-%d %H:%M') }}</span>
+                    {% if not n.is_read %}<span class="msg-unread-dot" aria-label="未读"></span>{% endif %}
+                </div>
+                <a class="msg-item-title d-block text-decoration-none text-body fw-semibold"
+                   href="/messages/notifications/{{ n.id }}/open">{{ n.title }}</a>
+                {% if n.body %}<p class="small text-muted mb-2 text-break">{{ n.body }}</p>{% else %}<div class="mb-2"></div>{% endif %}
+                <a class="small" href="/messages/notifications/{{ n.id }}/open">
+                    {% if n.kind == 'private_message' %}进入会话{% else %}查看详情{% endif %} &rarr;
+                </a>
+            </div>
+        </div>
+    </div>
+    {% endfor %}
+</div>
+{{ pager('/messages?tab=notifications&filter=' ~ notification_filter ~ '&', page, total_pages) }}
+{% else %}
+<div class="detail-empty">这里还没有消息。</div>
+{% endif %}
+
+{% else %}
+<div class="card app-card mb-3">
+    <div class="card-body p-3">
+        <form method="post" action="/messages/conversations" class="row g-2 align-items-center">
+            <div class="col-12 col-sm-7 col-md-6">
+                <label class="visually-hidden" for="new-pm-user">对方用户名</label>
+                <input class="form-control form-control-sm" id="new-pm-user" type="text" name="username"
+                       maxlength="50" required placeholder="输入对方用户名，发起或打开私信会话">
+            </div>
+            <div class="col-auto">
+                <button class="btn btn-primary btn-sm" type="submit">发私信</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+{% if convs %}
+<p class="text-muted small mb-2">共 {{ total }} 个会话 · 第 {{ page }}/{{ total_pages }} 页</p>
+<div class="msg-list d-flex flex-column gap-2">
+    {% for item in convs %}
+    <a class="card app-card msg-conv-card text-decoration-none text-body{% if item.unread_count %} msg-item--unread{% endif %}"
+       href="/messages/c/{{ item.conversation.id }}">
+        <div class="card-body p-3 d-flex align-items-center gap-3">
+            {% if item.peer_avatar %}
+            <img class="rounded-circle flex-shrink-0" src="{{ item.peer_avatar }}" alt="" width="44" height="44" loading="lazy">
+            {% else %}
+            <span class="msg-avatar-fallback msg-avatar-lg flex-shrink-0">{{ item.peer_username[:1] | upper }}</span>
+            {% endif %}
+            <div class="flex-grow-1 overflow-hidden">
+                <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
+                    <span class="fw-semibold">{{ item.peer_username }}</span>
+                    <span class="small text-muted">{{ item.last_at.strftime('%m-%d %H:%M') if item.last_at else '' }}</span>
+                </div>
+                <div class="small text-muted text-truncate mt-1">{{ item.last_preview }}</div>
+            </div>
+            {% if item.unread_count %}
+            <span class="badge rounded-pill text-bg-primary msg-unread-pill">{{ item.unread_count if item.unread_count < 100 else '99+' }}</span>
+            {% endif %}
+        </div>
+    </a>
+    {% endfor %}
+</div>
+{{ pager('/messages?tab=direct&', page, total_pages) }}
+{% else %}
+<div class="detail-empty">还没有私信会话。可以在上方输入用户名发第一条私信，或到别人的公开主页点「发私信」。</div>
+{% endif %}
+{% endif %}
+{% endblock %}

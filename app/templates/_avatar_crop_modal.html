@@ -1,0 +1,42 @@
+{# 头像本地裁剪压缩弹窗（挂在 .space-avatar-form 旁，配合 /static/avatar_crop.js）。
+   无 JS 时本弹窗完全不显示，原生表单照旧直传原图到 /me/avatar（后端 10MB 兜底）。 #}
+<link rel="stylesheet" href="/static/avatar_crop.css?v={{ asset_v }}">
+<div class="modal fade" id="avatar-crop-modal" tabindex="-1" aria-labelledby="avatar-crop-title"
+     aria-hidden="true" data-bs-backdrop="static">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content">
+            <div class="modal-header py-2">
+                <h5 class="modal-title h6" id="avatar-crop-title">调整头像</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+                <div id="avatar-crop-editor">
+                    <p class="small text-muted mb-2">拖动图片调整位置，用滑块或滚轮缩放；圆圈内就是头像显示的范围。</p>
+                    <div class="avatar-crop-stage" id="avatar-crop-stage">
+                        <canvas id="avatar-crop-canvas" width="640" height="640" aria-label="头像裁剪预览"></canvas>
+                        <div class="avatar-crop-circle-guide" aria-hidden="true"></div>
+                    </div>
+                    <div class="d-flex align-items-center gap-3 mt-3">
+                        <label for="avatar-crop-zoom" class="small text-muted text-nowrap mb-0">缩放</label>
+                        <input type="range" class="form-range" id="avatar-crop-zoom" min="100" max="800" value="100">
+                        <span class="small text-muted text-nowrap" id="avatar-crop-zoom-label">100%</span>
+                    </div>
+                    <p class="avatar-crop-hint small text-muted mb-0 mt-2" id="avatar-crop-hint"></p>
+                </div>
+                <div class="d-none" id="avatar-crop-decode-error">
+                    <div class="alert alert-warning py-2 small mb-0">
+                        <p class="fw-semibold mb-1">当前浏览器无法预览这张图片</p>
+                        <p class="mb-1" id="avatar-crop-decode-text"></p>
+                        <p class="text-muted mb-0">建议先用系统相册导出为 JPG / PNG 再上传，或点下方「直接上传原图」让服务器尝试解码（HEIC 在 Chrome 里服务器也不支持）。</p>
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer py-2">
+                <button type="button" class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">取消</button>
+                <button type="button" class="btn btn-outline-primary btn-sm d-none" id="avatar-crop-direct">直接上传原图</button>
+                <button type="button" class="btn btn-primary btn-sm" id="avatar-crop-confirm">确认并上传</button>
+            </div>
+        </div>
+    </div>
+</div>
+<script src="/static/avatar_crop.js?v={{ asset_v }}" defer></script>

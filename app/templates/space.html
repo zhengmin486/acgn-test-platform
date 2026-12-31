@@ -7,9 +7,11 @@
 
 {% block content %}
 {% set space_return_to = space_current_url %}
-{# 通用搜索 / 排序 / 视图 / 每页条数工具栏：无 JS 也能提交，Tab 与当前筛选全部随隐藏字段保留。 #}
+{# 通用搜索 / 排序工具栏：搜索与排序常驻，「视图 / 每页」这类低频项收进 details 折叠区。
+   折叠区是原生 <details>，无 JS 也能开合；表单仍是 GET 提交，Tab 与当前筛选随隐藏字段保留。
+   space.js 只负责「筛选项变化即自动提交」，不改变无 JS 时的行为。 #}
 {% macro space_toolbar(sorts, show_view=True) %}
-<form method="get" action="/me" class="space-toolbar mb-3">
+<form method="get" action="/me" class="space-toolbar-v2" data-space-filter-form>
     <input type="hidden" name="tab" value="{{ tab }}">
     {% if tab == 'favorites' %}
         {% if content_type %}<input type="hidden" name="type" value="{{ content_type }}">{% endif %}
@@ -26,7 +28,7 @@
            aria-label="搜索" maxlength="80">
     <label class="space-toolbar-field small">
         <span class="text-muted">排序</span>
-        <select class="form-select form-select-sm" name="sort" aria-label="排序">
+        <select class="form-select form-select-sm" name="sort" aria-label="排序" data-space-autosubmit>
             {% for key in sorts %}
             <option value="{{ key }}"{% if sort == key %} selected{% endif %}>
                 {{ {'recent': '最近', 'marked': '标注时间', 'rating': '评分', 'title': '标题', 'hot': '最热'}.get(key, key) }}
@@ -35,22 +37,30 @@
         </select>
     </label>
     {% if show_view %}
-    <label class="space-toolbar-field small">
-        <span class="text-muted">视图</span>
-        <select class="form-select form-select-sm" name="view" aria-label="视图">
-            <option value="card"{% if not compact_view %} selected{% endif %}>卡片</option>
-            <option value="compact"{% if compact_view %} selected{% endif %}>紧凑</option>
-        </select>
-    </label>
+    <details class="space-toolbar-more">
+        <summary class="btn btn-outline-secondary btn-sm">
+            更多筛选{% if compact_view or page_size != 10 %}<span class="space-toolbar-more-hint" title="有非默认设置"><span class="visually-hidden">（已设置非默认项）</span></span>{% endif %}
+        </summary>
+        <div class="space-toolbar-more-panel">
+            <label class="space-toolbar-field small">
+                <span class="text-muted">视图</span>
+                <select class="form-select form-select-sm" name="view" aria-label="视图" data-space-autosubmit>
+                    <option value="card"{% if not compact_view %} selected{% endif %}>卡片</option>
+                    <option value="compact"{% if compact_view %} selected{% endif %}>紧凑</option>
+                </select>
+            </label>
+            <label class="space-toolbar-field small">
+                <span class="text-muted">每页</span>
+                <select class="form-select form-select-sm" name="page_size" aria-label="每页条数" data-space-autosubmit>
+                    {% for size in page_size_values %}
+                    <option value="{{ size }}"{% if page_size == size %} selected{% endif %}>{{ size }}</option>
+                    {% endfor %}
+                </select>
+            </label>
+            <button class="btn btn-outline-primary btn-sm" type="submit">应用</button>
+        </div>
+    </details>
     {% endif %}
-    <label class="space-toolbar-field small">
-        <span class="text-muted">每页</span>
-        <select class="form-select form-select-sm" name="page_size" aria-label="每页条数">
-            {% for size in page_size_values %}
-            <option value="{{ size }}"{% if page_size == size %} selected{% endif %}>{{ size }}</option>
-            {% endfor %}
-        </select>
-    </label>
     <button class="btn btn-outline-primary btn-sm" type="submit">筛选</button>
     {% if q or sort != 'recent' or compact_view or page_size != 10 %}
     <a class="btn btn-link btn-sm text-muted p-0" href="{{ space_url(tab, page_no=1) }}">重置</a>
@@ -58,11 +68,10 @@
 </form>
 {% endmacro %}
 
-<div class="d-flex flex-wrap justify-content-between align-items-end gap-2 mb-3">
-    <div>
-        <h1 class="h3 mb-1 section-heading">个人空间</h1>
-        <p class="text-muted small mb-0">收藏、评价、浏览记录与作品申请只属于你本人；对外展示由<a href="/settings/privacy">公开与隐私</a>控制，资料与绑定在<a href="/settings/profile">账号设置</a>。</p>
-    </div>
+{# 标题区压成一行：身份条已经承载用户名、统计与全部入口（含「公开与隐私」「账号设置」），
+   这里再重复一遍说明只会把收藏网格往下挤。 #}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+    <h1 class="h4 mb-0 section-heading">个人空间</h1>
     <a class="btn btn-outline-secondary btn-sm" href="/">&larr; 返回首页</a>
 </div>
 
@@ -74,9 +83,10 @@
 {% elif request.query_params.get('avatar_err') %}
 {% set avatar_error = request.query_params.get('avatar_err') %}
 <div class="alert alert-danger py-2">
-    {% if avatar_error == 'too_big' %}图片太大：头像不能超过 2 MB。
-    {% elif avatar_error == 'not_image' %}格式不支持：请上传 JPEG / PNG / WebP / GIF。
-    {% elif avatar_error == 'corrupt' %}图片无法解码，可能已损坏，请换一张。
+    {% if avatar_error == 'too_big' %}图片太大：原图不能超过 {{ '%g'|format(avatar_max_mb|default(10)) }} MB（正常浏览器选图会自动压缩，建议刷新页面后重试）。
+    {% elif avatar_error == 'pixel_limit' %}图片分辨率过大（上限 5000 万像素），请先用相册或工具缩小后再上传。
+    {% elif avatar_error == 'not_image' %}格式不支持：请上传 JPEG / PNG / WebP / GIF / AVIF / BMP 图片（iPhone HEIC 照片请用 Safari 直接选，或先转为 JPG）。
+    {% elif avatar_error == 'corrupt' %}图片无法解码，可能已损坏或浏览器不支持该格式，请换一张。
     {% elif avatar_error == 'empty' %}没有选择图片。
     {% else %}头像上传失败，请重试。{% endif %}
 </div>
@@ -126,168 +136,176 @@
 </div>
 {% endif %}
 
-{# ===== 用户信息卡：头像 + 身份 + 统计条。
-   头像上传、简介编辑这类「设置动作」收进折叠区（details），首屏优先留给收藏内容；
-   统计由 4 张独立卡片合并成一条内联数字带，去掉 4 条重复的渐变色条。 ===== #}
-<div class="card app-card mb-3">
-    <div class="card-body p-3 p-md-4">
-        <div class="space-identity">
-            {# 头像本身就是上传入口（抖音 / B站 的做法）：点圆头像选图，选完立即提交。
-               桌面 hover 浮出深色蒙层 + 相机图标；窄屏没有 hover，改成右下角常驻小徽标。 #}
-            <form class="space-avatar-form" method="post" action="/me/avatar"
-                  enctype="multipart/form-data">
-                <input type="hidden" name="return_to" value="{{ space_return_to }}">
-                <label class="space-avatar-trigger" title="更换头像（JPEG / PNG / WebP / GIF，2 MB 以内）">
-                    {% if account.avatar_url %}
-                    <img class="space-avatar space-avatar-img" src="{{ account.avatar_url }}"
-                         alt="{{ account.username }} 的头像" width="64" height="64" decoding="async">
-                    {% else %}
-                    <span class="space-avatar" aria-hidden="true">{{ account.username[:1] | upper }}</span>
-                    {% endif %}
-                    <span class="space-avatar-mask" aria-hidden="true">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-                             stroke-linecap="round" stroke-linejoin="round" focusable="false">
-                            <path d="M4.2 8.6h2.1l1.3-2.1h8.8l1.3 2.1h2.1a.9.9 0 0 1 .9.9v7.4a.9.9 0 0 1-.9.9H4.2a.9.9 0 0 1-.9-.9v-7.4a.9.9 0 0 1 .9-.9Z"/>
-                            <circle cx="12" cy="13.1" r="3.1"/>
-                        </svg>
-                    </span>
-                    <input class="space-avatar-file" type="file" name="file"
-                           accept="image/jpeg,image/png,image/webp,image/gif"
-                           aria-label="更换头像" required onchange="this.form.submit()">
-                </label>
-                <noscript>
-                    <button class="btn btn-sm btn-outline-primary" type="submit">上传头像</button>
-                </noscript>
-            </form>
-            <div class="space-identity-main">
-                <div class="space-identity-name">
-                    <span class="h5 mb-0">{{ account.username }}</span>
-                    <span class="badge {{ 'bg-primary' if account.role != 'user' else 'bg-secondary' }}">
-                        {{ role_labels.get(account.role, account.role) }}
-                    </span>
-                </div>
-                {# 邮箱 / 手机属于账号安全信息：完整地址只在 /settings/security 出现，
-                   这里只说「绑没绑」，既提示用户去设置，又不把凭据摊在个人空间首屏。 #}
-                <div class="space-identity-meta">
-                    <span>注册于 {{ account.created_at.strftime('%Y-%m-%d') }}</span>
-                    <span>
-                        {% if account.email or account.phone %}已绑定{% if account.email %}邮箱{% endif %}{% if account.email and account.phone %}、{% endif %}{% if account.phone %}手机{% endif %}
-                        {% else %}尚未绑定邮箱 / 手机{% endif %}
-                    </span>
-                </div>
-                <p class="space-identity-bio small mb-0 mt-2">
-                    {% if bio %}{{ bio }}
-                    {% else %}<span class="text-muted">还没有填写简介，<a href="/settings/profile">去写一句</a>。</span>{% endif %}
-                </p>
-            </div>
-            <div class="space-identity-actions">
-                <a class="btn btn-outline-primary btn-sm" href="/settings/profile">账号设置</a>
-                <a class="btn btn-outline-secondary btn-sm" href="/settings/privacy">公开与隐私</a>
-                <a class="btn btn-outline-secondary btn-sm" href="/users/{{ account.username | urlencode }}">
-                    {{ '对外主页' if account.profile_public else '预览公开主页（当前未开放）' }} &rarr;
-                </a>
-                <a class="btn btn-outline-secondary btn-sm" href="/me/persona">成分检测 &rarr;</a>
+{# ===== 身份条：一条紧凑横带，把首屏让给内容 =====
+   头像 + 名字/角色/一句话简介在左，核心三项统计贴右，入口收进「更多」。
+   「看过 / 想看」不再占统计位——它们本质是收藏的标注维度，留在下面的标注筛选里。
+   头像仍是上传入口（点圆头像选图，选完立即提交），hover 蒙层逻辑不变。 ===== #}
+<div class="space-head">
+    <div class="space-head-identity">
+        <form class="space-avatar-form" method="post" action="/me/avatar"
+              enctype="multipart/form-data" data-avatar-max-bytes="{{ avatar_max_bytes|default(10485760) }}">
+            <input type="hidden" name="return_to" value="{{ space_return_to }}">
+            <label class="space-avatar-trigger" title="更换头像（支持 JPEG / PNG / WebP / GIF / AVIF / BMP，原图不超过 {{ '%g'|format(avatar_max_mb|default(10)) }} MB，选图后可裁剪预览）">
                 {% if account.avatar_url %}
-                <form method="post" action="/me/avatar/delete" class="d-flex align-items-center"
+                <img class="space-avatar space-avatar-img" src="{{ account.avatar_url }}"
+                     alt="{{ account.username }} 的头像" width="48" height="48" decoding="async">
+                {% else %}
+                <span class="space-avatar" aria-hidden="true">{{ account.username[:1] | upper }}</span>
+                {% endif %}
+                <span class="space-avatar-mask" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                         stroke-linecap="round" stroke-linejoin="round" focusable="false">
+                        <path d="M4.2 8.6h2.1l1.3-2.1h8.8l1.3 2.1h2.1a.9.9 0 0 1 .9.9v7.4a.9.9 0 0 1-.9.9H4.2a.9.9 0 0 1-.9-.9v-7.4a.9.9 0 0 1 .9-.9Z"/>
+                        <circle cx="12" cy="13.1" r="3.1"/>
+                    </svg>
+                </span>
+                <input class="space-avatar-file" type="file" name="file"
+                       accept="image/*,.heic,.heif"
+                       aria-label="更换头像" required>
+            </label>
+            <noscript>
+                <button class="btn btn-sm btn-outline-primary" type="submit">上传头像</button>
+            </noscript>
+        </form>
+        {% include "_avatar_crop_modal.html" %}
+        <div class="space-head-main">
+            <div class="space-head-name">
+                <span class="space-head-username">{{ account.username }}</span>
+                <span class="space-badge {{ 'space-badge--brand' if account.role != 'user' else 'space-badge--muted' }}">
+                    {{ role_labels.get(account.role, account.role) }}
+                </span>
+            </div>
+            {# 邮箱 / 手机属于账号安全信息：完整地址只在 /settings/security 出现，
+               这里只说「绑没绑」，既提示用户去设置，又不把凭据摊在个人空间首屏。 #}
+            <div class="space-head-meta">
+                <span>注册于 {{ account.created_at.strftime('%Y-%m-%d') }}</span>
+                <span>
+                    {% if account.email or account.phone %}已绑定{% if account.email %}邮箱{% endif %}{% if account.email and account.phone %}、{% endif %}{% if account.phone %}手机{% endif %}
+                    {% else %}<a href="/settings/security">尚未绑定邮箱 / 手机</a>{% endif %}
+                </span>
+            </div>
+            <p class="space-head-bio" title="{{ bio or '' }}">
+                {% if bio %}{{ bio }}
+                {% else %}<a href="/settings/profile">还没有填写简介，去写一句</a>{% endif %}
+            </p>
+        </div>
+    </div>
+
+    {# 统计带：只留三个内容维度，整块可点直达对应 Tab。
+       保留 space-stats / space-stat-link 类名，外部样式与测试断言依赖它们。 #}
+    <div class="space-stats space-head-stats">
+        <a class="space-stat-link space-head-stat" href="{{ space_url('favorites') }}">
+            <span class="space-head-stat-num">{{ favorites_count }}</span>
+            <span class="space-head-stat-label">作品收藏</span>
+        </a>
+        <a class="space-stat-link space-head-stat" href="{{ space_url('reviews') }}">
+            <span class="space-head-stat-num">{{ reviews_count }}</span>
+            <span class="space-head-stat-label">我的评价</span>
+        </a>
+        <a class="space-stat-link space-head-stat" href="{{ space_url('history') }}">
+            <span class="space-head-stat-num">{{ history_count }}</span>
+            <span class="space-head-stat-label">浏览记录</span>
+        </a>
+    </div>
+
+    {# 入口收进「更多」：对外主页是唯一常驻主入口，其余（账号设置 / 隐私 / 成分检测 /
+       恢复默认头像）都进原生 details 浮层——无 JS 也能开合，不占身份条宽度。 #}
+    <div class="space-head-actions">
+        <a class="btn btn-outline-primary btn-sm" href="/users/{{ account.username | urlencode }}">
+            {{ '对外主页' if account.profile_public else '预览公开主页' }} &rarr;
+        </a>
+        <details class="space-head-more">
+            <summary class="btn btn-outline-secondary btn-sm">更多</summary>
+            <div class="space-head-more-panel">
+                <a href="/settings/profile">账号设置</a>
+                <a href="/settings/privacy">公开与隐私</a>
+                <a href="/me/persona">成分检测</a>
+                {% if account.avatar_url %}
+                <span class="space-head-more-sep" aria-hidden="true"></span>
+                <form method="post" action="/me/avatar/delete"
                       data-confirm="恢复默认头像？已上传的图片会被删除。" data-confirm-title="恢复默认头像">
                     <input type="hidden" name="return_to" value="{{ space_return_to }}">
-                    <button class="space-link-btn" type="submit">恢复默认</button>
+                    <button type="submit">恢复默认头像</button>
                 </form>
                 {% endif %}
             </div>
-        </div>
-
-        {# 统计数字带：横向五项，整块可点直达对应筛选视图 #}
-        <div class="space-stats">
-            <a class="space-stat space-stat-link" href="{{ space_url('favorites') }}">
-                <span class="space-stat-num">{{ favorites_count }}</span>
-                <span class="space-stat-label">作品收藏</span>
-            </a>
-            <a class="space-stat space-stat-link" href="{{ space_url('history') }}">
-                <span class="space-stat-num">{{ history_count }}</span>
-                <span class="space-stat-label">浏览记录</span>
-            </a>
-            <a class="space-stat space-stat-link" href="{{ space_url('reviews') }}">
-                <span class="space-stat-num">{{ reviews_count }}</span>
-                <span class="space-stat-label">我的评价</span>
-            </a>
-            <a class="space-stat space-stat-link" href="{{ space_url('favorites', status='seen', type=None, marked=None) }}">
-                <span class="space-stat-num">{{ status_counts.get('seen', 0) }}</span>
-                <span class="space-stat-label">看过</span>
-            </a>
-            <a class="space-stat space-stat-link" href="{{ space_url('favorites', status='want', type=None, marked=None) }}">
-                <span class="space-stat-num">{{ status_counts.get('want', 0) }}</span>
-                <span class="space-stat-label">想看</span>
-            </a>
-        </div>
-
+        </details>
     </div>
 </div>
 
-{# ===== Tab：作品收藏（含标注） / 我的评价 / 浏览记录 / 资讯收藏 / 作品申请 ===== #}
-<ul class="nav space-tabs mb-3">
-    <li class="nav-item">
-        <a class="nav-link space-tab{% if tab == 'favorites' %} active{% endif %}"
-           href="{{ space_url('favorites') }}">作品收藏（{{ favorites_count }}）</a>
-    </li>
-    <li class="nav-item">
-        <a class="nav-link space-tab{% if tab == 'reviews' %} active{% endif %}"
-           href="{{ space_url('reviews') }}">我的评价（{{ reviews_count }}）</a>
-    </li>
-    <li class="nav-item">
-        <a class="nav-link space-tab{% if tab == 'history' %} active{% endif %}"
-           href="{{ space_url('history') }}">浏览记录（{{ history_count }}）</a>
-    </li>
-    <li class="nav-item">
-        <a class="nav-link space-tab{% if tab == 'articles' %} active{% endif %}"
-           href="{{ space_url('articles') }}">资讯收藏（{{ articles_count }}）</a>
-    </li>
-    <li class="nav-item">
-        <a class="nav-link space-tab{% if tab == 'submissions' %} active{% endif %}"
-           href="{{ space_url('submissions') }}">作品申请（{{ submissions_count }}）{% if submissions_unread %}<span class="badge bg-danger text-white ms-1" title="有 {{ submissions_unread }} 条审核结果尚未查看">{{ submissions_unread }} 条新结果</span>{% endif %}</a>
-    </li>
-</ul>
+{# ===== Tab：作品收藏（含标注）/ 我的评价 / 浏览记录 / 资讯收藏 / 作品申请 =====
+   吸顶（与 .works-sticky 同口径 top 84px），翻到第几页都能切；窄屏横滚不换行。
+   计数与 Tab 名分色显示，不再挤成「作品收藏（12）」这样一串。 ===== #}
+<div class="space-tabs-sticky">
+    <ul class="nav space-tabs">
+        <li class="nav-item">
+            <a class="nav-link space-tab{% if tab == 'favorites' %} active{% endif %}"
+               href="{{ space_url('favorites') }}">作品收藏<span class="visually-hidden">，</span><span class="space-tab-count">{{ favorites_count }}</span></a>
+        </li>
+        <li class="nav-item">
+            <a class="nav-link space-tab{% if tab == 'reviews' %} active{% endif %}"
+               href="{{ space_url('reviews') }}">我的评价<span class="visually-hidden">，</span><span class="space-tab-count">{{ reviews_count }}</span></a>
+        </li>
+        <li class="nav-item">
+            <a class="nav-link space-tab{% if tab == 'history' %} active{% endif %}"
+               href="{{ space_url('history') }}">浏览记录<span class="visually-hidden">，</span><span class="space-tab-count">{{ history_count }}</span></a>
+        </li>
+        <li class="nav-item">
+            <a class="nav-link space-tab{% if tab == 'articles' %} active{% endif %}"
+               href="{{ space_url('articles') }}">资讯收藏<span class="visually-hidden">，</span><span class="space-tab-count">{{ articles_count }}</span></a>
+        </li>
+        <li class="nav-item">
+            {# 未读提醒：红点 + 文字并存——只留红点会让色觉障碍用户读不到「有几条新结果」，
+               只留文字又会在五个 Tab 里抢视线，两者都保留但文字弱化一档。 #}
+            <a class="nav-link space-tab{% if tab == 'submissions' %} active{% endif %}"
+               href="{{ space_url('submissions') }}">作品申请<span class="visually-hidden">，</span><span class="space-tab-count">{{ submissions_count }}</span>{% if submissions_unread %}<span class="space-tab-dot" aria-hidden="true"></span><span class="space-tab-unread">{{ submissions_unread }} 条新结果</span>{% endif %}</a>
+        </li>
+    </ul>
+</div>
 
 {% if tab == 'favorites' %}
-{# ===== 作品收藏：分类筛选（追番 / 漫画 / 游戏 / 轻小说）+ 状态筛选（标注）+ 卡片网格 ===== #}
+{# ===== 作品收藏：分类 + 标注合并成一行筛选（标注是分类的后置维度），后面接工具栏 ===== #}
 {% if favorites_count or marked_count %}
-<div class="tag-filter mb-2">
-    <span class="text-muted small me-1">分类</span>
-    {# 全站只留这一个「全部」：它同时清掉分类与标注两层筛选 #}
-    <a class="tag-chip{% if not content_type and not status and not marked %} active{% endif %}"
-       href="{{ space_url('favorites', type=None, status=None, marked=None) }}">
-        全部<span class="tag-count">{{ favorites_count }}</span>
-    </a>
-    {% for key, label in favorite_type_labels.items() %}
-    <a class="tag-chip{% if content_type == key %} active{% endif %}"
-       href="{{ space_url('favorites', type=key, status=status if status != status_filter_unmarked else None, marked=1 if marked else None) }}">
-        {{ label }}<span class="tag-count">{{ favorite_type_counts.get(key, 0) }}</span>
-    </a>
-    {% endfor %}
-    {# 标注找回：取消收藏后标注仍保留，这里能找回「已标注但不在收藏夹」的作品 #}
-    <a class="tag-chip{% if marked %} active{% endif %}"
-       href="{{ space_url('favorites', marked=None if marked else 1, status=status if status in status_labels else None) }}"
-       title="列出所有有标注的作品（含已取消收藏的）">
-        标注找回<span class="tag-count">{{ marked_count }}</span>
-    </a>
-</div>
-{# 标注行不再重复挂「全部」：选中项本身就是开关，再点一次即取消标注筛选（分类保留）。 #}
-<div class="tag-filter mb-3">
-    <span class="text-muted small me-1">标注</span>
-    {% if not marked %}
-    <a class="tag-chip{% if status == status_filter_unmarked %} active{% endif %}"
-       href="{{ space_url('favorites', status=None if status == status_filter_unmarked else status_filter_unmarked) }}"
-       {% if status == status_filter_unmarked %}title="再次点击取消标注筛选"{% endif %}>
-        未标注<span class="tag-count">{{ unmarked_count }}</span>
-    </a>
-    {% endif %}
-    {% for key, label in status_labels.items() %}
-    <a class="tag-chip{% if status == key %} active{% endif %}"
-       href="{{ space_url('favorites', status=None if status == key else key) }}"
-       {% if status == key %}title="再次点击取消标注筛选"{% endif %}>
-        {{ label }}<span class="tag-count">{{ status_counts.get(key, 0) }}</span>
-    </a>
-    {% endfor %}
+<div class="space-filters">
+    <div class="space-filter-group">
+        <span class="space-filter-label">分类</span>
+        {# 全站只留这一个「全部」：它同时清掉分类与标注两层筛选 #}
+        <a class="tag-chip{% if not content_type and not status and not marked %} active{% endif %}"
+           href="{{ space_url('favorites', type=None, status=None, marked=None) }}">
+            全部<span class="tag-count">{{ favorites_count }}</span>
+        </a>
+        {% for key, label in favorite_type_labels.items() %}
+        <a class="tag-chip{% if content_type == key %} active{% endif %}"
+           href="{{ space_url('favorites', type=key, status=status if status != status_filter_unmarked else None, marked=1 if marked else None) }}">
+            {{ label }}<span class="tag-count">{{ favorite_type_counts.get(key, 0) }}</span>
+        </a>
+        {% endfor %}
+        {# 标注找回：取消收藏后标注仍保留，这里能找回「已标注但不在收藏夹」的作品 #}
+        <a class="tag-chip{% if marked %} active{% endif %}"
+           href="{{ space_url('favorites', marked=None if marked else 1, status=status if status in status_labels else None) }}"
+           title="列出所有有标注的作品（含已取消收藏的）">
+            标注找回<span class="tag-count">{{ marked_count }}</span>
+        </a>
+    </div>
+    <span class="space-filter-sep" aria-hidden="true"></span>
+    {# 标注组不再重复挂「全部」：选中项本身就是开关，再点一次即取消标注筛选（分类保留）。 #}
+    <div class="space-filter-group">
+        <span class="space-filter-label">标注</span>
+        {% if not marked %}
+        <a class="tag-chip{% if status == status_filter_unmarked %} active{% endif %}"
+           href="{{ space_url('favorites', status=None if status == status_filter_unmarked else status_filter_unmarked) }}"
+           {% if status == status_filter_unmarked %}title="再次点击取消标注筛选"{% endif %}>
+            未标注<span class="tag-count">{{ unmarked_count }}</span>
+        </a>
+        {% endif %}
+        {% for key, label in status_labels.items() %}
+        <a class="tag-chip{% if status == key %} active{% endif %}"
+           href="{{ space_url('favorites', status=None if status == key else key) }}"
+           {% if status == key %}title="再次点击取消标注筛选"{% endif %}>
+            {{ label }}<span class="tag-count">{{ status_counts.get(key, 0) }}</span>
+        </a>
+        {% endfor %}
+    </div>
 </div>
 {% endif %}
 {% if marked %}
@@ -299,8 +317,8 @@
 {{ space_toolbar(favorite_sort_values) }}
 
 {% if favorites %}
-<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
-    <p class="text-muted small mb-0">共 {{ favorites_total }} 条{% if marked %}标注作品{% elif content_type %}{{ favorite_type_labels.get(content_type, '收藏') }}{% else %}收藏{% endif %}{% if status %}（{% if status == status_filter_unmarked %}未标注{% else %}{{ status_labels.get(status, status) }}{% endif %}）{% endif %} · 第 {{ page }}/{{ total_pages }} 页</p>
+<div class="space-result-bar">
+    <span>共 {{ favorites_total }} 条{% if marked %}标注作品{% elif content_type %}{{ favorite_type_labels.get(content_type, '收藏') }}{% else %}收藏{% endif %}{% if status %}（{% if status == status_filter_unmarked %}未标注{% else %}{{ status_labels.get(status, status) }}{% endif %}）{% endif %} · 第 {{ page }}/{{ total_pages }} 页</span>
     {% if not marked %}
     <form method="post" action="/me/favorites/clear" class="m-0"
           data-confirm="确定清空{% if content_type %}「{{ favorite_type_labels.get(content_type, '') }}」分类{% else %}当前搜索范围{% if q %}「{{ q }}」{% endif %}{% endif %}{% if status %}中「{% if status == status_filter_unmarked %}未标注{% else %}{{ status_labels.get(status, status) }}{% endif %}」的{% endif %}收藏吗？标注会保留，仅移出收藏夹。"
@@ -315,26 +333,7 @@
     </form>
     {% endif %}
 </div>
-{# 批量操作：服务端表单，checkbox 用 HTML5 form 属性关联外部表单，彻底避免嵌套 form。
-   无 JS 时勾选+选动作+提交照常可用；轻量 JS 仅负责「全选」。 #}
-<form id="space-batch-form" method="post" action="{{ batch_action }}" class="space-batch-bar mb-2">
-    <input type="hidden" name="return_to" value="{{ space_return_to }}">
-    <label class="space-batch-all small">
-        <input type="checkbox" data-space-select-all aria-label="全选本页作品"> 全选本页
-    </label>
-    <select class="form-select form-select-sm" name="action" aria-label="批量操作">
-        <option value="mark">批量标注</option>
-        <option value="unmark">清除标注</option>
-        <option value="remove">移出收藏</option>
-    </select>
-    <select class="form-select form-select-sm space-batch-status" name="status" aria-label="批量标注值">
-        {% for key, label in status_labels.items() %}
-        <option value="{{ key }}">{{ label }}</option>
-        {% endfor %}
-    </select>
-    <button class="btn btn-outline-primary btn-sm" type="submit">应用</button>
-</form>
-<div class="{% if compact_view %}space-fav-compact{% else %}works-grid space-fav-grid{% endif %}">
+<div class="{% if compact_view %}space-fav-compact{% else %}works-grid space-fav-grid{% endif %}" data-space-batch-scope>
     {% for item in favorites %}
     {% set fav_back = space_url('favorites', page_no=page) %}
     {% set _rd = rating_display(item.rating, item.rating_count) %}
@@ -347,11 +346,13 @@
         <a class="space-fav-row-title" href="/contents/{{ item.id }}" title="{{ item.title }}">{{ item.title }}</a>
         <span class="badge detail-type-badge-sm">{{ type_labels.get(item.type, item.type) }}</span>
         {% if _rd and _rd != '--' %}<span class="text-muted small">★ {{ _rd }}</span>{% else %}<span class="text-muted small">--</span>{% endif %}
-        {% if st %}<span class="badge {{ 'bg-success' if st == 'seen' else ('bg-secondary' if st == 'unseen' else 'bg-warning text-dark') }}">{{ status_labels.get(st, st) }}</span>{% endif %}
-        {% if marked and item.id not in marked_favorites_ids %}<span class="badge bg-light text-dark border">未在收藏夹</span>{% endif %}
+        {# 状态徽标始终渲染、未标注时 hidden：局部更新靠它原地改写，
+           条件渲染会让首次标注后找不到节点、徽标不出现。 #}
+        <span class="space-badge {{ 'space-badge--ok' if st == 'seen' else ('space-badge--muted' if st == 'unseen' else 'space-badge--warn') }}" data-space-status-badge{% if not st %} hidden{% endif %}>{{ status_labels.get(st, '') if st else '' }}</span>
+        {% if marked and item.id not in marked_favorites_ids %}<span class="space-badge space-badge--outline">未在收藏夹</span>{% endif %}
         <div class="space-fav-row-actions">
             {% if fav_statuses.get(item.id) %}
-            <form method="post" action="/contents/{{ item.id }}/status/clear" class="m-0">
+            <form method="post" action="/contents/{{ item.id }}/status/clear" class="m-0" data-space-ajax="clear">
                 <input type="hidden" name="next" value="{{ fav_back }}">
                 <button class="btn btn-link btn-sm text-muted p-0" type="submit">清除标注</button>
             </form>
@@ -362,7 +363,7 @@
                 <button class="btn btn-link btn-sm text-primary p-0" type="submit">重新收藏</button>
             </form>
             {% else %}
-            <form method="post" action="/me/favorites/{{ item.id }}/remove" class="m-0">
+            <form method="post" action="/me/favorites/{{ item.id }}/remove" class="m-0" data-space-ajax="remove">
                 <input type="hidden" name="return_to" value="{{ space_return_to }}">
                 <button class="btn btn-link btn-sm text-muted p-0" type="submit">取消收藏</button>
             </form>
@@ -370,7 +371,7 @@
         </div>
     </div>
     {% else %}
-    <div class="space-fav-cell">
+    <div class="space-fav-cell" data-space-fav-cell>
         <label class="space-fav-check space-fav-check-overlay" title="选中以批量操作">
             <input type="checkbox" form="space-batch-form" name="content_ids" value="{{ item.id }}" data-space-batch-check aria-label="选中 {{ item.title }}">
         </label>
@@ -391,10 +392,8 @@
                 <span class="work-card-meta">
                     {% if _rd == '--' %}<span class="work-meta-rating work-meta-rating--unknown" title="评分人数太少，暂不显示">--</span>{% elif _rd %}<span class="work-meta-rating">★ {{ _rd }}</span>{% endif %}
                     {% if item.year %}<span class="work-meta-year">{{ item.year }}</span>{% endif %}
-                    {% if st == 'seen' %}<span class="badge bg-success">{{ status_labels.get(st, st) }}</span>
-                    {% elif st == 'unseen' %}<span class="badge bg-secondary">{{ status_labels.get(st, st) }}</span>
-                    {% elif st == 'want' %}<span class="badge bg-warning text-dark">{{ status_labels.get(st, st) }}</span>{% endif %}
-                    {% if marked and item.id not in marked_favorites_ids %}<span class="badge bg-light text-dark border" title="已取消收藏，但标注仍保留">未在收藏夹</span>{% endif %}
+                    <span class="space-badge {{ 'space-badge--ok' if st == 'seen' else ('space-badge--muted' if st == 'unseen' else 'space-badge--warn') }}" data-space-status-badge{% if not st %} hidden{% endif %}>{{ status_labels.get(st, '') if st else '' }}</span>
+                    {% if marked and item.id not in marked_favorites_ids %}<span class="space-badge space-badge--outline" title="已取消收藏，但标注仍保留">未在收藏夹</span>{% endif %}
                 </span>
                 {% if item.summary %}
                 <span class="text-secondary work-card-summary">{{ item.summary[:60] }}{% if item.summary|length > 60 %}…{% endif %}</span>
@@ -402,18 +401,20 @@
             </span>
         </a>
         {# 标注与取消收藏：贴在卡片下方的一条紧凑工具区，不再各占一行；
-           当前 Tab/筛选/页码都随表单带上，操作完不会把用户甩回第 1 页或默认筛选。 #}
+           当前 Tab/筛选/页码都随表单带上，操作完不会把用户甩回第 1 页或默认筛选。
+           data-space-ajax 让 space.js 接管为局部更新，无 JS 时仍是整页提交。 #}
         <div class="space-fav-tools">
-            <form method="post" action="/contents/{{ item.id }}/status" class="space-fav-status">
+            <form method="post" action="/contents/{{ item.id }}/status" class="space-fav-status" data-space-ajax="status">
                 <input type="hidden" name="next" value="{{ fav_back }}">
                 {% for key, label in status_labels.items() %}
                 <button class="status-pill status-pill-sm{% if fav_statuses.get(item.id) == key %} active{% endif %}"
-                        type="submit" name="status" value="{{ key }}">{{ label }}</button>
+                        type="submit" name="status" value="{{ key }}"
+                        data-status-label="{{ label }}">{{ label }}</button>
                 {% endfor %}
             </form>
             <div class="space-fav-actions">
                 {% if fav_statuses.get(item.id) %}
-                <form method="post" action="/contents/{{ item.id }}/status/clear" class="m-0">
+                <form method="post" action="/contents/{{ item.id }}/status/clear" class="m-0" data-space-ajax="clear">
                     <input type="hidden" name="next" value="{{ fav_back }}">
                     <button class="btn btn-link btn-sm text-muted p-0" type="submit">清除标注</button>
                 </form>
@@ -424,7 +425,7 @@
                     <button class="btn btn-link btn-sm text-primary p-0" type="submit">重新收藏</button>
                 </form>
                 {% else %}
-                <form method="post" action="/me/favorites/{{ item.id }}/remove" class="m-0 ms-auto">
+                <form method="post" action="/me/favorites/{{ item.id }}/remove" class="m-0 ms-auto" data-space-ajax="remove">
                     <input type="hidden" name="return_to" value="{{ space_return_to }}">
                     <button class="btn btn-link btn-sm text-muted p-0" type="submit">取消收藏</button>
                 </form>
@@ -435,105 +436,154 @@
     {% endif %}
     {% endfor %}
 </div>
+{# 批量操作浮层：服务端表单，checkbox 用 HTML5 form 属性关联外部表单，彻底避免嵌套 form。
+   无 JS 时它照常常驻可用（勾选 + 选动作 + 提交）；有 JS 时由 space.js 改成「勾选后才浮出」
+   并实时显示已选数量——所以 hidden 属性由脚本设置，模板里不写死。 #}
+<form id="space-batch-form" method="post" action="{{ batch_action }}" class="space-batch-dock">
+    <input type="hidden" name="return_to" value="{{ space_return_to }}">
+    <span class="space-batch-count" data-space-batch-count aria-live="polite">批量操作</span>
+    <label class="space-batch-all small">
+        <input type="checkbox" data-space-select-all aria-label="全选本页作品"> 全选本页
+    </label>
+    <select class="form-select form-select-sm" name="action" aria-label="批量操作" data-space-batch-action>
+        <option value="mark">批量标注</option>
+        <option value="unmark">清除标注</option>
+        <option value="remove">移出收藏</option>
+    </select>
+    <select class="form-select form-select-sm space-batch-status" name="status" aria-label="批量标注值">
+        {% for key, label in status_labels.items() %}
+        <option value="{{ key }}">{{ label }}</option>
+        {% endfor %}
+    </select>
+    <span class="space-batch-spacer" aria-hidden="true"></span>
+    <button class="btn btn-primary btn-sm" type="submit">应用</button>
+</form>
 {% if total_pages > 1 %}
 <div class="mt-3">
     {{ pager(space_url('favorites') ~ '&', page, total_pages) }}
 </div>
 {% endif %}
 {% else %}
-<div class="detail-empty">
+{# 空状态统一用全站 .empty-state：图标 + 一句话结论 + 一个主行动按钮，
+   不再是「一行字 + 一个裸链接」——用户能一眼看出「这里现在有什么、该点哪里」。 #}
+<div class="empty-state space-empty">
+    <span class="empty-icon" aria-hidden="true">
+        <svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+             stroke-linecap="round" stroke-linejoin="round">
+            <path d="M6 4h12a1 1 0 0 1 1 1v15l-7-4-7 4V5a1 1 0 0 1 1-1Z"/>
+        </svg>
+    </span>
     {% if marked and (content_type or status) %}
-    当前筛选下没有标注作品。<br>
-    <a class="small" href="/me?tab=favorites&amp;marked=1">查看全部标注作品</a>
+    <b>当前筛选下没有标注作品</b>
+    <span>换个分类或标注条件再看看。</span>
+    <a class="btn btn-outline-primary btn-sm" href="/me?tab=favorites&amp;marked=1">查看全部标注作品</a>
     {% elif marked %}
-    还没有标注过任何作品。<br>
-    <a class="small" href="/contents">去作品详情页标注看过 / 想看</a>
+    <b>还没有标注过任何作品</b>
+    <span>在作品详情页可以标注「看过 / 想看」，标注会留在这里。</span>
+    <a class="btn btn-primary btn-sm" href="/contents">去挑一部作品</a>
     {% elif status and favorites_count %}
     {% if status == status_filter_unmarked %}
-    名单里没有未标注的作品，都整理完了。<br>
+    <b>名单里没有未标注的作品</b>
+    <span>都整理完了。</span>
     {% else %}
-    还没有标注为「{{ status_labels.get(status, '') }}」的作品。<br>
+    <b>还没有标注为「{{ status_labels.get(status, '') }}」的作品</b>
+    <span>标注会出现在这里，方便按进度回看。</span>
     {% endif %}
-    <a class="small" href="/me?tab=favorites">查看全部收藏</a>
+    <a class="btn btn-outline-primary btn-sm" href="/me?tab=favorites">查看全部收藏</a>
     {% elif content_type and favorites_count %}
     {% set cat_label = favorite_type_labels.get(content_type, '收藏') %}
-    还没有{{ cat_label }}。<br>
-    <a class="small" href="/contents?type={{ content_type }}">去{{ type_labels.get(content_type, '作品') }}分类挑一部</a>
+    <b>还没有{{ cat_label }}</b>
+    <span>去{{ type_labels.get(content_type, '作品') }}分类挑一部，收藏后会出现在这里。</span>
+    <a class="btn btn-primary btn-sm" href="/contents?type={{ content_type }}">去{{ type_labels.get(content_type, '作品') }}分类</a>
     {% else %}
-    还没有收藏任何作品。<br>
-    <a class="small" href="/contents">去全部作品挑一部收藏</a>
+    <b>还没有收藏任何作品</b>
+    <span>收藏的作品会出现在这里，可以标注进度、批量整理。</span>
+    <a class="btn btn-primary btn-sm" href="/contents">去全部作品挑一部</a>
     {% endif %}
 </div>
 {% endif %}
 
 {% elif tab == 'reviews' %}
 {# ===== 我的评价：本人发表的短评 / 长评（含审核中、被隐藏状态与原因） ===== #}
-<div class="tag-filter mb-2">
-    <span class="text-muted small me-1">类型</span>
-    <a class="tag-chip{% if not review_kind %} active{% endif %}"
-       href="{{ space_url('reviews', rkind=None) }}">全部</a>
-    {% for key, label in review_kind_labels.items() %}
-    <a class="tag-chip{% if review_kind == key %} active{% endif %}"
-       href="{{ space_url('reviews', rkind=None if review_kind == key else key) }}">{{ label }}</a>
-    {% endfor %}
-</div>
-<div class="tag-filter mb-3">
-    <span class="text-muted small me-1">状态</span>
-    <a class="tag-chip{% if not review_status %} active{% endif %}"
-       href="{{ space_url('reviews', rstatus=None) }}">全部</a>
-    {% for key in review_status_values %}
-    <a class="tag-chip{% if review_status == key %} active{% endif %}"
-       href="{{ space_url('reviews', rstatus=None if review_status == key else key) }}">
-        {{ review_mod_labels.get(key, key) }}<span class="tag-count">{{ review_status_counts.get(key, 0) }}</span>
-    </a>
-    {% endfor %}
+<div class="space-filters">
+    <div class="space-filter-group">
+        <span class="space-filter-label">类型</span>
+        <a class="tag-chip{% if not review_kind %} active{% endif %}"
+           href="{{ space_url('reviews', rkind=None) }}">全部</a>
+        {% for key, label in review_kind_labels.items() %}
+        <a class="tag-chip{% if review_kind == key %} active{% endif %}"
+           href="{{ space_url('reviews', rkind=None if review_kind == key else key) }}">{{ label }}</a>
+        {% endfor %}
+    </div>
+    <span class="space-filter-sep" aria-hidden="true"></span>
+    <div class="space-filter-group">
+        <span class="space-filter-label">状态</span>
+        <a class="tag-chip{% if not review_status %} active{% endif %}"
+           href="{{ space_url('reviews', rstatus=None) }}">全部</a>
+        {% for key in review_status_values %}
+        <a class="tag-chip{% if review_status == key %} active{% endif %}"
+           href="{{ space_url('reviews', rstatus=None if review_status == key else key) }}">
+            {{ review_mod_labels.get(key, key) }}<span class="tag-count">{{ review_status_counts.get(key, 0) }}</span>
+        </a>
+        {% endfor %}
+    </div>
 </div>
 {{ space_toolbar(user_review_sort_values, show_view=False) }}
 {% if my_reviews %}
-<div class="mb-2">
-    <p class="text-muted small mb-0">共 {{ reviews_total }} 条评价 · 第 {{ page }}/{{ total_pages }} 页</p>
+<div class="space-result-bar">
+    <span>共 {{ reviews_total }} 条评价 · 第 {{ page }}/{{ total_pages }} 页</span>
 </div>
-<div class="d-flex flex-column gap-2">
+{# 评价与收藏 / 浏览记录 / 资讯收藏共用 .space-item 行结构（封面 + 内容 + 操作），
+   切换 Tab 不再换质感；语义徽标统一走 --ok/--warn/--err/--info 令牌。 #}
+<div>
     {% for row in my_reviews %}
     {% set r = row.review %}
     {% set c = row.content %}
-    <div class="card app-card">
-        <div class="card-body p-3">
-            <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-1">
-                <div class="d-flex flex-wrap align-items-center gap-2">
-                    <span class="badge {{ 'bg-info text-dark' if r.kind == 'short' else 'bg-primary' }}">{{ review_kind_labels.get(r.kind, r.kind) }}</span>
-                    {% if r.score %}<span class="badge bg-warning text-dark">{{ r.score }} / 10 分</span>{% endif %}
-                    {% if r.moderation_status == 'published' %}
-                    <span class="badge bg-success">{{ review_mod_labels.get(r.moderation_status, r.moderation_status) }}</span>
-                    {% elif r.moderation_status == 'pending' %}
-                    <span class="badge bg-warning text-dark">{{ review_mod_labels.get(r.moderation_status, r.moderation_status) }}</span>
-                    {% else %}
-                    <span class="badge bg-secondary">{{ review_mod_labels.get(r.moderation_status, r.moderation_status) }}</span>
-                    {% endif %}
-                    <a class="fw-semibold small" href="/contents/{{ c.id }}#reviews">{{ c.title }}</a>
-                </div>
-                <span class="text-muted small">{{ r.created_at.strftime('%Y-%m-%d %H:%M') }}</span>
+    <div class="space-item">
+        {# 封面占位始终渲染：image_url 有值但 404 时，onerror 隐藏 img 后首字母要能顶上，
+           否则整个 <a> 变成空链接、只剩 title。 #}
+        <a class="space-item-cover" href="/contents/{{ c.id }}" title="{{ c.title }}">
+            <span aria-hidden="true">{{ c.title[:1] }}</span>
+            {% if c.image_url %}
+            <img src="{{ thumb_src(c.image_url) }}" alt="{{ c.title }}封面" loading="lazy" width="112" height="160" decoding="async" onerror="this.style.display='none'">
+            {% endif %}
+        </a>
+        <div class="space-item-body">
+            <div class="space-item-head">
+                <span class="space-badge {{ 'space-badge--info' if r.kind == 'short' else 'space-badge--brand' }}">{{ review_kind_labels.get(r.kind, r.kind) }}</span>
+                {# 评分用描边形态：它不是状态，和「审核中」的 warn 放在一起会撞语义 #}
+                {% if r.score %}<span class="space-badge space-badge--outline">{{ r.score }} / 10 分</span>{% endif %}
+                {% if r.moderation_status == 'published' %}
+                <span class="space-badge space-badge--ok">{{ review_mod_labels.get(r.moderation_status, r.moderation_status) }}</span>
+                {% elif r.moderation_status == 'pending' %}
+                <span class="space-badge space-badge--warn">{{ review_mod_labels.get(r.moderation_status, r.moderation_status) }}</span>
+                {% else %}
+                <span class="space-badge space-badge--muted">{{ review_mod_labels.get(r.moderation_status, r.moderation_status) }}</span>
+                {% endif %}
+                <a class="space-item-title" href="/contents/{{ c.id }}#reviews">{{ c.title }}</a>
             </div>
             {% if r.title %}<div class="fw-semibold mb-1">{{ r.title }}</div>{% endif %}
-            <p class="mb-2 small" style="white-space: pre-wrap;">{{ r.body[:180] }}{% if r.body|length > 180 %}…{% endif %}</p>
+            <p class="space-item-text" style="white-space: pre-wrap;">{{ r.body[:180] }}{% if r.body|length > 180 %}…{% endif %}</p>
             {% if r.moderation_note %}
-            <div class="alert alert-{{ 'warning' if r.moderation_status == 'pending' else 'secondary' }} py-1 px-2 small mb-2">
+            <div class="space-item-note{% if r.moderation_status != 'pending' %} space-item-note--muted{% endif %}">
                 审核说明：{{ r.moderation_note }}
             </div>
             {% endif %}
-            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
-                <span class="text-muted small">有用 {{ r.like_count }} · 回复 {{ r.reply_count }}</span>
-                <div class="d-flex flex-wrap gap-1">
-                    <a class="btn btn-outline-primary btn-sm" href="/reviews/{{ r.id }}">查看</a>
-                    <a class="btn btn-outline-secondary btn-sm" href="/contents/{{ c.id }}#reviews">去修改</a>
-                    <form method="post" action="/reviews/{{ r.id }}/delete" class="m-0"
-                          data-confirm="确定删除这条评价吗？其下的回复也会一并清理，删除后站内评分会重新计算。"
-                          data-confirm-title="删除评价">
-                        <input type="hidden" name="next" value="{{ space_current_url }}">
-                        <button class="btn btn-outline-danger btn-sm" type="submit">删除</button>
-                    </form>
-                </div>
+            <div class="space-item-meta mt-2">
+                <span>{{ r.created_at.strftime('%Y-%m-%d %H:%M') }}</span>
+                <span>有用 {{ r.like_count }}</span>
+                <span>回复 {{ r.reply_count }}</span>
             </div>
+        </div>
+        <div class="space-item-actions">
+            <a class="btn btn-outline-primary btn-sm" href="/reviews/{{ r.id }}">查看</a>
+            <a class="btn btn-outline-secondary btn-sm" href="/contents/{{ c.id }}#reviews">去修改</a>
+            <form method="post" action="/reviews/{{ r.id }}/delete" class="m-0"
+                  data-confirm="确定删除这条评价吗？其下的回复也会一并清理，删除后站内评分会重新计算。"
+                  data-confirm-title="删除评价">
+                <input type="hidden" name="next" value="{{ space_current_url }}">
+                <button class="btn btn-outline-danger btn-sm" type="submit">删除</button>
+            </form>
         </div>
     </div>
     {% endfor %}
@@ -544,13 +594,21 @@
 </div>
 {% endif %}
 {% else %}
-<div class="detail-empty">
+<div class="empty-state space-empty">
+    <span class="empty-icon" aria-hidden="true">
+        <svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+             stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 5h16v11H4z"/><path d="M8 20h8"/><path d="M12 16v4"/>
+        </svg>
+    </span>
     {% if q or review_kind or review_status %}
-    当前筛选下没有评价。<br>
-    <a class="small" href="{{ space_url('reviews', q='', rkind='', rstatus='', sort='recent') }}">查看全部评价</a>
+    <b>当前筛选下没有评价</b>
+    <span>换个类型或状态条件再看看。</span>
+    <a class="btn btn-outline-primary btn-sm" href="{{ space_url('reviews', q='', rkind='', rstatus='', sort='recent') }}">查看全部评价</a>
     {% else %}
-    还没有发表过评价。<br>
-    <a class="small" href="/contents">去作品详情页写第一条短评或长评</a>
+    <b>还没有发表过评价</b>
+    <span>在作品详情页可以写短评或长评，发表后会出现在这里。</span>
+    <a class="btn btn-primary btn-sm" href="/contents">去作品详情页写一条</a>
     {% endif %}
 </div>
 {% endif %}
@@ -567,61 +625,63 @@
         <span class="text-muted small">{% if pause_view_history %}已暂停：打开作品详情页不再新增浏览记录，历史记录不受影响。{% else %}开启后，打开作品详情页将不再写入新的浏览记录。{% endif %}</span>
     </form>
 </div>
-<div class="tag-filter mb-3">
-    <span class="text-muted small me-1">类型</span>
-    <a class="tag-chip{% if not history_type %} active{% endif %}"
-       href="{{ space_url('history', htype=None) }}">全部</a>
-    {% for key, label in favorite_type_labels.items() %}
-    <a class="tag-chip{% if history_type == key %} active{% endif %}"
-       href="{{ space_url('history', htype=None if history_type == key else key) }}">{{ label }}</a>
-    {% endfor %}
+<div class="space-filters">
+    <div class="space-filter-group">
+        <span class="space-filter-label">类型</span>
+        <a class="tag-chip{% if not history_type %} active{% endif %}"
+           href="{{ space_url('history', htype=None) }}">全部</a>
+        {% for key, label in favorite_type_labels.items() %}
+        <a class="tag-chip{% if history_type == key %} active{% endif %}"
+           href="{{ space_url('history', htype=None if history_type == key else key) }}">{{ label }}</a>
+        {% endfor %}
+    </div>
 </div>
 {{ space_toolbar(('recent',), show_view=False) }}
 {% if history %}
-<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
-    <p class="text-muted small mb-0">共 {{ history_total }} 条记录 · 第 {{ page }}/{{ total_pages }} 页</p>
+<div class="space-result-bar">
+    <span>共 {{ history_total }} 条记录 · 第 {{ page }}/{{ total_pages }} 页</span>
     <form method="post" action="/me/history/clear" class="m-0"
           data-confirm="确定清空全部浏览记录吗？" data-confirm-title="清空浏览记录">
         <button class="btn btn-outline-danger btn-sm" type="submit">清空记录</button>
     </form>
 </div>
-<div class="card table-card">
-    <div class="table-responsive">
-        <table class="table table-hover align-middle mb-0 space-table">
-            <thead>
-                <tr>
-                    <th>作品</th>
-                    <th>类型</th>
-                    <th>评分</th>
-                    <th>浏览时间</th>
-                    <th class="text-end">操作</th>
-                </tr>
-            </thead>
-            <tbody>
-                {% set ns = namespace(last_day=None) %}
-                {% for item, viewed_at in history %}
-                {% set _day = viewed_at.strftime('%Y-%m-%d') %}
-                {% if _day != ns.last_day %}
-                <tr class="space-history-group"><td colspan="5" class="small fw-semibold text-muted">{{ _day }}</td></tr>
-                {% set ns.last_day = _day %}
-                {% endif %}
-                <tr>
-                    <td><a class="fw-semibold" href="/contents/{{ item.id }}">{{ item.title }}</a></td>
-                    <td><span class="badge detail-type-badge-sm">{{ type_labels.get(item.type, item.type) }}</span></td>
-                    <td>{% set _rd = rating_display(item.rating, item.rating_count) %}{% if _rd == '--' %}--{% elif _rd %}{{ _rd }}{% else %}暂无评分{% endif %}</td>
-                    <td class="text-muted small">{{ viewed_at.strftime('%H:%M') }}</td>
-                    <td class="text-end">
-                        <form method="post" action="/me/history/{{ item.id }}/remove" class="m-0 d-inline">
-                            <input type="hidden" name="return_to" value="{{ space_return_to }}">
-                            {% if page > 1 %}<input type="hidden" name="page" value="{{ page }}">{% endif %}
-                            <button class="btn btn-outline-secondary btn-sm" type="submit">删除</button>
-                        </form>
-                    </td>
-                </tr>
-                {% endfor %}
-            </tbody>
-        </table>
+{# 记录与收藏 / 评价 / 资讯收藏共用 .space-item 行结构；日期分组从表格行改成独立分隔条，
+   窄屏不再因为「表格重排成卡片」而丢掉日期上下文。 #}
+<div>
+    {% set ns = namespace(last_day=None) %}
+    {% for item, viewed_at in history %}
+    {% set _day = viewed_at.strftime('%Y-%m-%d') %}
+    {% if _day != ns.last_day %}
+    <div class="space-day-group space-history-group">{{ _day }}</div>
+    {% set ns.last_day = _day %}
+    {% endif %}
+    {% set _rd = rating_display(item.rating, item.rating_count) %}
+    <div class="space-item">
+        <a class="space-item-cover" href="/contents/{{ item.id }}" title="{{ item.title }}">
+            <span aria-hidden="true">{{ item.title[:1] }}</span>
+            {% if item.image_url %}
+            <img src="{{ thumb_src(item.image_url) }}" alt="{{ item.title }}封面" loading="lazy" width="112" height="160" decoding="async" onerror="this.style.display='none'">
+            {% endif %}
+        </a>
+        <div class="space-item-body">
+            <div class="space-item-head">
+                <a class="space-item-title" href="/contents/{{ item.id }}">{{ item.title }}</a>
+                <span class="badge detail-type-badge-sm">{{ type_labels.get(item.type, item.type) }}</span>
+            </div>
+            <div class="space-item-meta">
+                <span>{% if _rd == '--' %}暂无评分{% elif _rd %}★ {{ _rd }}{% else %}暂无评分{% endif %}</span>
+                <span>浏览于 {{ viewed_at.strftime('%H:%M') }}</span>
+            </div>
+        </div>
+        <div class="space-item-actions">
+            <form method="post" action="/me/history/{{ item.id }}/remove" class="m-0" data-space-ajax="remove-item">
+                <input type="hidden" name="return_to" value="{{ space_return_to }}">
+                {% if page > 1 %}<input type="hidden" name="page" value="{{ page }}">{% endif %}
+                <button class="btn btn-outline-secondary btn-sm" type="submit">删除</button>
+            </form>
+        </div>
     </div>
+    {% endfor %}
 </div>
 {% if total_pages > 1 %}
 <div class="mt-3">
@@ -629,56 +689,64 @@
 </div>
 {% endif %}
 {% else %}
-<div class="detail-empty">
+<div class="empty-state space-empty">
+    <span class="empty-icon" aria-hidden="true">
+        <svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+             stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>
+        </svg>
+    </span>
     {% if q or history_type %}
-    当前筛选下没有浏览记录。<br>
-    <a class="small" href="{{ space_url('history', q='', htype='') }}">查看全部记录</a>
+    <b>当前筛选下没有浏览记录</b>
+    <span>换个类型或搜索词再看看。</span>
+    <a class="btn btn-outline-primary btn-sm" href="{{ space_url('history', q='', htype='') }}">查看全部记录</a>
     {% else %}
-    还没有浏览记录。<br>
-    <a class="small" href="/contents">去全部作品看看</a>
+    <b>还没有浏览记录</b>
+    <span>打开作品详情页就会自动记录，方便回看最近看了什么。</span>
+    <a class="btn btn-primary btn-sm" href="/contents">去全部作品看看</a>
     {% endif %}
 </div>
 {% endif %}
 
 {% elif tab == 'articles' %}
-{# ===== 资讯收藏：表格（资讯 / 分类 / 发布时间）+ 单条取消 + 清空 ===== #}
+{# ===== 资讯收藏：与作品类 Tab 同一套 .space-item 行结构（横向缩略图 + 标题 + 分类 + 操作） ===== #}
 {% if article_favorites %}
-<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
-    <p class="text-muted small mb-0">共 {{ articles_total }} 条收藏 · 第 {{ page }}/{{ total_pages }} 页</p>
+<div class="space-result-bar">
+    <span>共 {{ articles_total }} 条收藏 · 第 {{ page }}/{{ total_pages }} 页</span>
     <form method="post" action="/me/article-favorites/clear" class="m-0"
           data-confirm="确定清空全部资讯收藏吗？" data-confirm-title="清空资讯收藏">
         <button class="btn btn-outline-danger btn-sm" type="submit">清空收藏</button>
     </form>
 </div>
-<div class="card table-card">
-    <div class="table-responsive">
-        <table class="table table-hover align-middle mb-0 space-table">
-            <thead>
-                <tr>
-                    <th>资讯</th>
-                    <th>分类</th>
-                    <th>发布时间</th>
-                    <th class="text-end">操作</th>
-                </tr>
-            </thead>
-            <tbody>
-                {% for item in article_favorites %}
-                <tr>
-                    <td><a class="fw-semibold" href="/articles/{{ item.id }}">{{ item.title }}</a></td>
-                    <td><span class="text-muted small">{{ item.category }}</span></td>
-                    <td class="text-muted small">{{ news_time(item.published_at) }}</td>
-                    <td class="text-end">
-                        <form method="post" action="/me/article-favorites/{{ item.id }}/remove" class="m-0 d-inline">
-                            <input type="hidden" name="return_to" value="{{ space_return_to }}">
-                            {% if page > 1 %}<input type="hidden" name="page" value="{{ page }}">{% endif %}
-                            <button class="btn btn-outline-secondary btn-sm" type="submit">取消收藏</button>
-                        </form>
-                    </td>
-                </tr>
-                {% endfor %}
-            </tbody>
-        </table>
+<div>
+    {% for item in article_favorites %}
+    <div class="space-item">
+        {# 资讯配图 404 时只隐藏 img、不干掉整个 <a>（原来 this.parentNode.style.display='none'
+           会把链接一起移除，用户连标题都点不到）。 #}
+        {% if item.image_url %}
+        <a class="space-item-cover space-item-cover--wide" href="/articles/{{ item.id }}" title="{{ item.title }}">
+            <span aria-hidden="true">{{ item.title[:1] }}</span>
+            <img src="{{ thumb_src(item.image_url) }}" alt="{{ item.title }}配图" loading="lazy" width="192" height="128" decoding="async" onerror="this.style.display='none'">
+        </a>
+        {% endif %}
+        <div class="space-item-body">
+            <div class="space-item-head">
+                <a class="space-item-title" href="/articles/{{ item.id }}">{{ item.title }}</a>
+            </div>
+            <div class="space-item-meta">
+                {% if item.category %}<span>{{ item.category }}</span>{% endif %}
+                <span>{{ news_time(item.published_at) }}</span>
+            </div>
+        </div>
+        <div class="space-item-actions">
+            <form method="post" action="/me/article-favorites/{{ item.id }}/remove" class="m-0" data-space-ajax="remove-item">
+                <input type="hidden" name="return_to" value="{{ space_return_to }}">
+                {% if page > 1 %}<input type="hidden" name="page" value="{{ page }}">{% endif %}
+                <button class="btn btn-outline-secondary btn-sm" type="submit">取消收藏</button>
+            </form>
+        </div>
     </div>
+    {% endfor %}
 </div>
 {% if total_pages > 1 %}
 <div class="mt-3">
@@ -686,9 +754,17 @@
 </div>
 {% endif %}
 {% else %}
-<div class="detail-empty">
-    还没有收藏资讯。<br>
-    <a class="small" href="/articles">去资讯频道看看</a>
+<div class="empty-state space-empty">
+    <span class="empty-icon" aria-hidden="true">
+        <svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+             stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 5h13a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Z"/>
+            <path d="M18 9h2a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-2"/><path d="M7 9h7"/><path d="M7 13h7"/>
+        </svg>
+    </span>
+    <b>还没有收藏资讯</b>
+    <span>在资讯频道点收藏，感兴趣的报道会留在这里。</span>
+    <a class="btn btn-primary btn-sm" href="/articles">去资讯频道看看</a>
 </div>
 {% endif %}
 
@@ -724,27 +800,30 @@
 </div>
 
 {% if submissions %}
-<div class="mb-2">
-    <p class="text-muted small mb-0">共 {{ submissions_total }} 条申请 · 第 {{ page }}/{{ total_pages }} 页</p>
+<div class="space-result-bar">
+    <span>共 {{ submissions_total }} 条申请 · 第 {{ page }}/{{ total_pages }} 页</span>
 </div>
+{# 申请是 7 列的表格型数据（要横向对比状态/时间/审核说明），保留表格；
+   窄屏仍由 .space-table-sub 重排成卡片。徽标统一走语义类。 #}
 <div class="card table-card">
     <div class="table-responsive">
         <table class="table table-hover align-middle mb-0 space-table space-table-sub">
+            <caption class="visually-hidden">我提交的作品申请与审核状态</caption>
             <thead>
                 <tr>
-                    <th>申请</th>
-                    <th>标题 / 目标</th>
-                    <th>类型</th>
-                    <th>状态</th>
-                    <th>时间</th>
-                    <th>审核说明</th>
-                    <th>操作</th>
+                    <th scope="col">申请</th>
+                    <th scope="col">标题 / 目标</th>
+                    <th scope="col">类型</th>
+                    <th scope="col">状态</th>
+                    <th scope="col">时间</th>
+                    <th scope="col">审核说明</th>
+                    <th scope="col">操作</th>
                 </tr>
             </thead>
             <tbody>
                 {% for s in submissions %}
                 <tr>
-                    <td><span class="badge bg-info text-dark">{{ submission_kind_labels.get(s.kind, s.kind) }}</span></td>
+                    <td><span class="space-badge space-badge--info">{{ submission_kind_labels.get(s.kind, s.kind) }}</span></td>
                     <td>
                         <a class="fw-semibold" href="/submissions/{{ s.id }}">{{ s.title }}</a>
                         <div class="small text-muted">
@@ -764,9 +843,9 @@
                     </td>
                     <td><span class="badge detail-type-badge-sm">{{ type_labels.get(s.content_type, s.content_type) }}</span></td>
                     <td>
-                        {% if s.status == 'pending' %}<span class="badge bg-warning text-dark">{{ submission_status_labels.get(s.status, s.status) }}</span>
-                        {% elif s.status == 'approved' %}<span class="badge bg-success">{{ submission_status_labels.get(s.status, s.status) }}</span>
-                        {% else %}<span class="badge bg-secondary">{{ submission_status_labels.get(s.status, s.status) }}</span>{% endif %}
+                        {% if s.status == 'pending' %}<span class="space-badge space-badge--warn">{{ submission_status_labels.get(s.status, s.status) }}</span>
+                        {% elif s.status == 'approved' %}<span class="space-badge space-badge--ok">{{ submission_status_labels.get(s.status, s.status) }}</span>
+                        {% else %}<span class="space-badge space-badge--muted">{{ submission_status_labels.get(s.status, s.status) }}</span>{% endif %}
                     </td>
                     <td class="text-muted small">
                         <div>提交 {{ s.created_at.strftime('%Y-%m-%d %H:%M') }}</div>
@@ -799,37 +878,33 @@
 </div>
 {% endif %}
 {% elif sub_status %}
-<div class="detail-empty">当前「{{ submission_status_labels.get(sub_status, sub_status) }}」筛选下没有申请。<br><a class="small" href="/me?tab=submissions">查看全部申请</a></div>
+<div class="empty-state space-empty">
+    <span class="empty-icon" aria-hidden="true">
+        <svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+             stroke-linecap="round" stroke-linejoin="round">
+            <path d="M5 4h14v16H5z"/><path d="M9 9h6"/><path d="M9 13h6"/>
+        </svg>
+    </span>
+    <b>「{{ submission_status_labels.get(sub_status, sub_status) }}」下没有申请</b>
+    <span>换个状态筛选再看看。</span>
+    <a class="btn btn-outline-primary btn-sm" href="/me?tab=submissions">查看全部申请</a>
+</div>
 {% else %}
-<div class="detail-empty">
-    还没有提交过作品申请。<br>
-    <a class="small" href="/submit">申请新增第一个作品</a>
+<div class="empty-state space-empty">
+    <span class="empty-icon" aria-hidden="true">
+        <svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+             stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 5v14"/><path d="M5 12h14"/>
+        </svg>
+    </span>
+    <b>还没有提交过作品申请</b>
+    <span>站内没有的作品可以申请新增，管理员审核通过后会正式入库。</span>
+    <a class="btn btn-primary btn-sm" href="/submit">申请新增第一个作品</a>
 </div>
 {% endif %}
 
 {% endif %}
-<script>
-/* 轻量渐进增强：仅负责批量「全选」与「批量标注值」可用性；
-   无 JS 时勾选、选动作、提交的全部流程由服务端表单独立完成。 */
-(function () {
-    var bar = document.getElementById("space-batch-form");
-    if (!bar) return;
-    var all = bar.querySelector("[data-space-select-all]");
-    var boxes = Array.prototype.slice.call(document.querySelectorAll("[data-space-batch-check]"));
-    if (all) {
-        all.addEventListener("change", function () {
-            boxes.forEach(function (box) { box.checked = all.checked; });
-        });
-    }
-    var action = bar.querySelector('select[name="action"]');
-    var status = bar.querySelector('select[name="status"]');
-    function syncStatus() {
-        if (action && status) status.disabled = action.value !== "mark";
-    }
-    if (action) {
-        action.addEventListener("change", syncStatus);
-        syncStatus();
-    }
-})();
-</script>
+{# 渐进增强交给 space.js：批量浮层显隐与计数、局部更新、筛选自动提交。
+   脚本以 defer 加载在 base.html 末尾；页面没有这些钩子时它什么都不做。 #}
+<script src="/static/space.js?v={{ asset_v }}" defer></script>
 {% endblock %}
